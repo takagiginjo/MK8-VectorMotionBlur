@@ -1,0 +1,33 @@
+    header("Button prompts");
+    {
+        const Mk8MenuOption &prompts = *mk8_menu_option(MK8_MENU_PROMPTS);
+        char auto_name[64];
+        snprintf(auto_name, sizeof auto_name, "Auto (%s)", prompts.names[1 + input_pad_family() % 3]);
+        const char *names[] = {auto_name, prompts.names[1], prompts.names[2], prompts.names[3]};
+        choice(prompts.label, prompts.choice, names, prompts.count);
+    }
+    {
+        const Mk8MenuOption &rumble = *mk8_menu_option(MK8_MENU_RUMBLE_INTENSITY);
+        int percent = g_settings.rumble_intensity;
+        if (opt_int(rumble.label, &percent, 0, MK8_RUMBLE_MAX, MK8_RUMBLE_STEP, MK8_RUMBLE_MAX, "%d%%", rumble.help, NULL))
+            mk8_rumble_set_intensity(percent);
+    }
+    {
+        const Mk8MenuOption &deadzone = *mk8_menu_option(MK8_MENU_STICK_DEADZONE);
+        int percent = mk8_stick_deadzone_percent();
+        if (opt_int(deadzone.label, &percent, 0, MK8_STICK_DEADZONE_MAX, 1, 0, "%d%%", deadzone.help, NULL))
+            mk8_set_stick_deadzone(percent);
+    }
+    ImGui::Spacing();
+    header("System language");
+    {
+        const Mk8MenuOption &language = *mk8_menu_option(MK8_MENU_LANGUAGE);
+        char auto_name[64];
+        snprintf(auto_name, sizeof auto_name, "Auto (%s)", settings_language_name());
+        const char *names[N_LANGUAGES];
+        names[0] = auto_name;
+        for (int i = 1; i < language.count; ++i) names[i] = language.names[i];
+        ImGui::BeginDisabled(!mk8_menu_option_enabled(MK8_MENU_LANGUAGE, mk8_settings_values_main_menu()));
+        if (choice(language.label, language.choice, names, language.count)) settings_save();
+        ImGui::EndDisabled();
+    }

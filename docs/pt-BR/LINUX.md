@@ -1,0 +1,106 @@
+# Linux amd64 · 0.5.0 (experimental)
+
+[English](../en/LINUX.md) · **Português** · [AppImage](https://github.com/Vnnc1/MK8-online/releases/download/v0.5.0/MK8-online-0.5.0-linux-x86_64.AppImage) · [SHA-256](https://github.com/Vnnc1/MK8-online/releases/download/v0.5.0/MK8-online-0.5.0-linux-x86_64.AppImage.sha256)
+
+O AppImage inclui o launcher nativo para Linux, o importador e os fontes usados para compilar o jogo no seu PC. A edição Linux 0.5.0 vem do porte de mitch030504 na PR #83.
+
+| | |
+| --- | --- |
+| CPU / sistema | Intel ou AMD de 64 bits, Linux amd64 |
+| GPU | Driver Vulkan 1.3 |
+| Distribuição de referência | Ubuntu 24.04 LTS amd64 (ambiente de compilação) |
+| Hardware testado | Intel Iris Xe (registro de pista renderizada pelo porte) |
+| Steam Deck | Modo desktop, experimental, aguardando uma corrida no aparelho físico |
+
+[Porte e testes de hardware](https://github.com/Vnnc1/MK8-online/pull/83)
+
+## Instalação
+
+1. **Ubuntu 24.04** — instale os [pacotes](#pacotes-do-ubuntu-2404) abaixo. Eles fornecem as bibliotecas da interface, o Python 3.12 e o compilador usado para preparar seu jogo. Mantenha instalado o driver Vulkan da sua GPU.
+2. **Steam Deck** — entre no modo desktop. Se tiver Distrobox e Podman em modo usuário, [crie um ambiente Ubuntu 24.04](#steam-deck-ubuntu-via-distrobox) e instale as dependências nele. Abra o AppImage nesse mesmo ambiente, agora e nas próximas vezes. Assim, as ferramentas ficam fora da partição de sistema do SteamOS. Use uma pasta gravável na sua área de usuário, com espaço para compilar o jogo. [Configuração do Distrobox](https://distrobox.it/compatibility/) · [Criação do ambiente](https://distrobox.it/usage/distrobox-create/)
+3. Baixe o AppImage **e** seu arquivo SHA-256 na mesma pasta e [inicie-o](#iniciar). O tar.gz da release também abre por `MK8-online/AppRun`.
+4. Siga **Instalação → Ferramentas → Arquivos do jogo → Build do jogo**. Selecione seus arquivos de jogo base, atualização 4.0.1 e chaves do console. O DLC é opcional.
+
+Os dados ficam em `$XDG_DATA_HOME/MK8-online` ou `~/.local/share/MK8-online`. Mantenha o launcher e os dados em pastas graváveis. Para relatar um problema, envie a distribuição, a GPU, o driver, o modo de jogo e o relatório da tela **Suporte**.
+
+### Pacotes do Ubuntu 24.04
+
+```sh
+sudo apt update
+sudo apt install build-essential clang lld llvm cmake pkg-config python3.12-venv curl ca-certificates \
+  libarchive-tools zstd file libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+  librsvg2-dev libdbus-1-dev libvulkan-dev libshaderc-dev libavcodec-dev libavformat-dev \
+  libavutil-dev libswscale-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcursor-dev \
+  libxi-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev \
+  libpipewire-0.3-dev libdecor-0-dev libudev-dev fonts-dejavu-core
+```
+
+Se a etapa de ferramentas precisar compilar o SDL, instale o CMake e os pacotes de desenvolvimento de vídeo e áudio no ambiente de build. A lista do Ubuntu acima inclui esses pacotes. Para outras distribuições, consulte as [dependências de compilação do SDL no Linux](https://wiki.libsdl.org/SDL3/README-linux#build-dependencies).
+
+Para usar a fonte alternativa do sistema, instale a DejaVu Sans no ambiente em que você executa o jogo. O pacote é `fonts-dejavu-core` no Ubuntu e Debian, `ttf-dejavu` no Arch e CachyOS e `dejavu-sans-fonts` no Fedora.
+
+### Outras distribuições (Arch, CachyOS, Fedora)
+
+A etapa de ferramentas precisa de um **Python 3.12** de 64 bits. Distribuições com `python3` mais novo costumam não ter `python3.12`: instale pelo AUR (`python312`), com `pyenv install 3.12` ou com `uv python install 3.12`. O launcher procura `MK8_PYTHON312`, `python3.12`, um `python3` que seja 3.12 e as instalações do pyenv, uv e asdf; para indicar um específico, abra o launcher com `MK8_PYTHON312=/caminho/para/python3.12`.
+
+Mantenha essa instalação do Python disponível, pois o ambiente de ferramentas usa links simbólicos para ela. Se a instalação deixar um ambiente incompleto, execute **Ferramentas** novamente. A preparação preserva o ambiente antigo em `local/python-incomplete-*/`, no diretório da versão ativa, e cria um novo.
+
+No Arch, os pacotes de compilação equivalentes são:
+
+```sh
+sudo pacman -S --needed base-devel clang lld llvm cmake ninja pkgconf curl vulkan-headers vulkan-icd-loader   shaderc ffmpeg webkit2gtk-4.1 libx11 libxext libxrandr libxcursor libxi libxss wayland wayland-protocols   libxkbcommon libdecor alsa-lib libpulse pipewire ttf-dejavu
+```
+
+O jogo usa as bibliotecas (FFmpeg, SDL) do ambiente em que foi compilado. Em sistemas imutáveis (SteamOS, Bazzite, Fedora Atomic), compile **e abra** o launcher dentro do mesmo Distrobox; abri-lo fora dele falha com `error while loading shared libraries`. Sem DejaVu Sans, o jogo usa uma fonte TrueType indicada pelo fontconfig.
+
+### Steam Deck: Ubuntu via Distrobox
+
+```sh
+distrobox create --name mk8-ubuntu --image docker.io/library/ubuntu:24.04
+distrobox enter mk8-ubuntu
+```
+
+### Iniciar
+
+```sh
+sha256sum -c MK8-online-0.5.0-linux-x86_64.AppImage.sha256 &&
+chmod +x MK8-online-0.5.0-linux-x86_64.AppImage &&
+./MK8-online-0.5.0-linux-x86_64.AppImage
+```
+
+Sem FUSE:
+
+```sh
+./MK8-online-0.5.0-linux-x86_64.AppImage --appimage-extract-and-run
+```
+
+[Documentação do AppImage](https://docs.appimage.org/user-guide/run-appimages.html) · [Fonte Linux 0.5.0](https://github.com/Vnnc1/MK8-online/tree/edfc423697977594b49db64b67c433c73086664f)
+
+### Contêineres com /tmp montado com noexec
+
+A imagem Fedora 44 usada pelo modelo Steam Headless 2 do Unraid pode extrair o AppImage 0.6.3 e depois sair com código 127 por falta de `libwebkit2gtk-4.1.so.0`. O launcher também usa `bsdtar` para extrair seus arquivos no primeiro uso. Em um terminal como root **dentro do contêiner Fedora**, instale os dois pacotes. Inclua esse comando na sua imagem derivada se costuma recriar o contêiner. [Modelo do Steam Headless](https://steamheadless.com/docs/installation/deployment/unraid-template/)
+
+```sh
+dnf --repo=fedora --repo=updates install -y webkit2gtk4.1 bsdtar
+```
+
+Na área de trabalho do contêiner, execute os comandos abaixo na pasta do download como usuário habitual. A pasta pessoal precisa estar em um sistema de arquivos que permita execução.
+
+```sh
+sha256sum -c MK8-online-0.6.3-linux-x86_64.AppImage.sha256 &&
+chmod +x MK8-online-0.6.3-linux-x86_64.AppImage &&
+mkdir -p -m 700 "$HOME/tmp" &&
+TMPDIR="$HOME/tmp" APPIMAGE_EXTRACT_AND_RUN=1 ./MK8-online-0.6.3-linux-x86_64.AppImage
+```
+
+Com esses pacotes instalados, o AppImage da release abriu a janela de instalação e serviu a interface do launcher no Steam Headless 2.44.20261019.1 com `/tmp` montado com `noexec`. O teste usou uma tela virtual. [Verificação no Steam Headless](https://github.com/PlugNChug/MK8-online/actions/runs/46038695417)
+
+Também é possível usar o pacote tar.gz em um sistema de arquivos que permita escrita e execução. Ele usa as mesmas bibliotecas e o `bsdtar` (`libarchive-tools` no Ubuntu).
+
+```sh
+sha256sum -c MK8-online-0.6.3-linux-x86_64.tar.gz.sha256 &&
+tar -xzf MK8-online-0.6.3-linux-x86_64.tar.gz &&
+./MK8-online/AppRun
+```
+
+O tar.gz e o AppImage com TMPDIR em um sistema de arquivos executável iniciaram o servidor do launcher e executaram o importador em um contêiner Ubuntu 24.04 com /tmp montado com noexec. O AppImage também abriu a janela com APPIMAGE_EXTRACT_AND_RUN=1. Se a inicialização falhar, execute o launcher pelo terminal e guarde a primeira mensagem de erro. [Verificação no contêiner](https://github.com/PlugNChug/MK8-online/actions/runs/46033999648)
