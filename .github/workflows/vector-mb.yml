@@ -24,7 +24,9 @@ jobs:
           dotnet-version: "10.0.x"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: python scripts/fetch-upstream.py
-      - run: python -m pip --isolated install --only-binary=:all: --require-hashes -r upstream/smm2recomp/recomp/tools/requirements-gen.txt -r toolchain/requirements-host.txt
+      - run: >-
+          python -m pip --isolated install --only-binary=:all: --require-hashes
+          -r upstream/smm2recomp/recomp/tools/requirements-gen.txt -r toolchain/requirements-host.txt
       - uses: actions/download-artifact@v4
         with:
           name: windows-ffmpeg
