@@ -1,0 +1,41 @@
+name: MK8 Vector Motion Blur Windows experiment
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/mk8/graphics/dlss.cpp'
+      - '.github/workflows/vector-mb.yml'
+permissions:
+  contents: read
+jobs:
+  windows-ffmpeg:
+    uses: ./.github/workflows/windows-ffmpeg.yml
+  windows:
+    needs: windows-ffmpeg
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: python scripts/fetch-upstream.py
+      - run: python -m pip --isolated install --only-binary=:all: --require-hashes -r upstream/smm2recomp/recomp/tools/requirements-gen.txt -r toolchain/requirements-host.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-ffmpeg
+      - run: |
+          python scripts/setup-native.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/setup-runtime-deps.py
+      - run: python scripts/package-launcher.py
+      - run: python scripts/smoke-windows-portable.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MK8-VectorMotionBlur-v0.1-portable
+          path: target/portable/MK8-online-portable.zip
+          if-no-files-found: error

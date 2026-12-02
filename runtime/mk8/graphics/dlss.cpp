@@ -717,6 +717,13 @@ typedef struct Dlss {
     wchar_t wide_data_directory[MK8_DLSS_PATH_MAX];
     const wchar_t *search_paths[1];
 
+    VkImage mb_output;
+    VmaAllocation mb_mem;
+    VkImageView mb_view;
+    VkDescriptorSetLayout mb_layout;
+    VkPipelineLayout mb_pipeline_layout;
+    VkPipeline mb_pipeline;
+    bool mb_primed, mb_failed;
     VkImage output;
     VmaAllocation output_mem;
     VkImageView output_view;
@@ -825,6 +832,15 @@ static VkImage make_image(VkFormat format, uint32_t w, uint32_t h, VkImageUsageF
 static void destroy_feature_images(void) {
     if (dlss.handle && dlss.release) dlss.release(dlss.handle);
     dlss.handle = NULL;
+    if (dlss.mb_view) vkDestroyImageView(g_vk.dev, dlss.mb_view, NULL);
+    if (dlss.mb_output) {
+        vkDestroyImage(g_vk.dev, dlss.mb_output, NULL);
+        vmaFreeMemory(g_vk.vma, dlss.mb_mem);
+    }
+    dlss.mb_view = VK_NULL_HANDLE;
+    dlss.mb_output = VK_NULL_HANDLE;
+    dlss.mb_mem = VK_NULL_HANDLE;
+    dlss.mb_primed = false;
     if (dlss.output_view) vkDestroyImageView(g_vk.dev, dlss.output_view, NULL);
     if (dlss.output) {
         vkDestroyImage(g_vk.dev, dlss.output, NULL);
@@ -1459,6 +1475,116 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
     return true;
 }
 
+// Experimental Vector Motion Blur: separate output, original DLSS image untouched.
+static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
+    const char *setting = getenv("MK8_VECTOR_MB");
+    if (!setting || dlss.mb_failed || getenv("MK8_DLSS_FG")) return dlss.output_view;
+    const char *inverted = getenv("MK8_DLSS_DEPTH_INVERTED");
+    if (inverted && atoi(inverted)) return dlss.output_view;
+    char *end = NULL;
+    float shutter = strtof(setting, &end);
+    if (end == setting || *end || !isfinite(shutter) || shutter <= 0.f) return dlss.output_view;
+    if (shutter > 200.f) shutter = 200.f;
+    if (!dlss.mb_pipeline) {
+        VkDescriptorSetLayoutBinding bindings[5] = {
+            {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
+            {1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
+            {2,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
+            {3,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
+            {4,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL}};
+        VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.bindingCount=5; li.pBindings=bindings;
+        if (vkCreateDescriptorSetLayout(g_vk.dev,&li,NULL,&dlss.mb_layout)!=VK_SUCCESS) {dlss.mb_failed=true;return dlss.output_view;}
+        VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pi.setLayoutCount=1; pi.pSetLayouts=&dlss.mb_layout;
+        if (vkCreatePipelineLayout(g_vk.dev,&pi,NULL,&dlss.mb_pipeline_layout)!=VK_SUCCESS) {dlss.mb_failed=true;return dlss.output_view;}
+        static const char *source =
+        "#version 450\n"
+        "layout(local_size_x=8,local_size_y=8) in;\n"
+        "layout(binding=0) uniform sampler2D colorTex;\n"
+        "layout(binding=1) uniform sampler2D velocityTex;\n"
+        "layout(binding=2) uniform sampler2D depthTex;\n"
+        "layout(binding=3,rgba8) uniform writeonly image2D outTex;\n"
+        "layout(binding=4) uniform U { vec4 settings; } u;\n"
+        "ivec2 cell(vec2 uv,ivec2 sz) {return clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1);}\n"
+        "float dep(ivec2 q,ivec2 sz) {return max(1e-5,1.0-texelFetch(depthTex,clamp(q,ivec2(0),sz-1),0).r);}\n"
+        "void main(){\n"
+        " ivec2 p=ivec2(gl_GlobalInvocationID.xy),sz=imageSize(outTex),rs=textureSize(depthTex,0);\n"
+        " if(any(greaterThanEqual(p,sz)))return;\n"
+        " vec2 uv=(vec2(p)+0.5)/vec2(sz);\n"
+        " vec4 base=texelFetch(colorTex,p,0);\n"
+        " ivec2 c=cell(uv,rs);\n"
+        " float z=dep(c,rs);\n"
+        " vec2 v=texelFetch(velocityTex,c,0).xy/vec2(rs)*u.settings.x;\n"
+        " // Conservative central foreground protection: depth prominence, not a fixed circular mask.\n"
+        " float protect=0.0;\n"
+        " if(uv.y>0.38 && abs(uv.x-0.5)<0.23){\n"
+        " int dx=max(2,int(float(rs.x)*0.13));\n"
+        " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
+        " protect=smoothstep(0.10,0.35,(z-ref)/max(z,1e-5));\n"
+        " }\n"
+        " v*= (1.0-protect)*(1.0-protect);\n"
+        " if(any(isnan(v))||any(isinf(v))||length(v)>0.35||length(v*vec2(sz))<0.5){imageStore(outTex,p,base);return;}\n"
+        " v*=min(1.0,0.08/max(length(v),1e-6));\n"
+        " vec3 sum=base.rgb;float total=1.0;\n"
+        " for(int i=0;i<32;i++){\n"
+        " vec2 q=uv+v*((float(i)+0.5)/32.0-0.5);\n"
+        " if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(1))))continue;\n"
+        " ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
+        " float w=1.0-smoothstep(0.06,0.20,abs(d-z)/max(z,1e-5));\n"
+        " w*=1.0-smoothstep(0.025,0.09,max(d-z,0.0)/max(z,1e-5));\n"
+        " if(w>0.0){sum+=texelFetch(colorTex,cell(q,sz),0).rgb*w;total+=w;}\n"
+        " }\n"
+        " imageStore(outTex,p,vec4(mix(sum/total,base.rgb,protect),base.a));\n"
+        "}\n";
+        VkShaderModule module=fsr_vk_compile_glsl(source,VK_SHADER_STAGE_COMPUTE_BIT,"vector_mb");
+        if (!module) {dlss.mb_failed=true;return dlss.output_view;}
+        VkComputePipelineCreateInfo ci={VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
+        ci.layout=dlss.mb_pipeline_layout;
+        VkResult result=vkCreateComputePipelines(g_vk.dev,g_vk.pcache,1,&ci,NULL,&dlss.mb_pipeline);
+        vkDestroyShaderModule(g_vk.dev,module,NULL);
+        if(result!=VK_SUCCESS){dlss.mb_failed=true;return dlss.output_view;}
+    }
+    if (!dlss.mb_output) {
+        dlss.mb_output=make_image(VK_FORMAT_R8G8B8A8_UNORM,ow,oh,VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT,&dlss.mb_mem);
+        if(dlss.mb_output)dlss.mb_view=image_view_of(dlss.mb_output,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    if(!dlss.mb_view){dlss.mb_failed=true;return dlss.output_view;}
+    VkSpan span=fsr_vk_uniform(16);
+    float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=u[2]=u[3]=0.f;
+    VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
+    if(!set)return dlss.output_view;
+    barrier(cb,dlss.output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,dlss.mb_primed?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,
+            dlss.mb_primed?VK_ACCESS_SHADER_READ_BIT:0,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    dlss.mb_primed=true;
+    VkSampler sampler=fsr_vk_default_sampler(false);
+    VkDescriptorImageInfo di[4]={{sampler,dlss.output_view,VK_IMAGE_LAYOUT_GENERAL},
+        {sampler,dlss.motion_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler,dlss.depth_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {VK_NULL_HANDLE,dlss.mb_view,VK_IMAGE_LAYOUT_GENERAL}};
+    VkDescriptorBufferInfo bi={span.buf,span.off,16};
+    VkWriteDescriptorSet writes[5]={};
+    for(unsigned i=0;i<5;i++){
+        writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=set;
+        writes[i].dstBinding=i;writes[i].descriptorCount=1;
+        writes[i].descriptorType=i==4?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:(i==3?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+        if(i==4)writes[i].pBufferInfo=&bi;else writes[i].pImageInfo=&di[i];
+    }
+    vkUpdateDescriptorSets(g_vk.dev,5,writes,0,NULL);
+    vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,dlss.mb_pipeline);
+    vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,dlss.mb_pipeline_layout,0,1,&set,0,NULL);
+    vkCmdDispatch(cb,(ow+7)/8,(oh+7)/8,1);
+    barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    static bool logged=false;
+    if(!logged){fprintf(stderr,"[vector-mb] v0.1 active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    return dlss.mb_view;
+}
+
 extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, TexBackend *depth, uint32_t rw,
                                         uint32_t rh, uint32_t ow, uint32_t oh, float frame_ms) {
     if (!getenv("MK8_DLSS")) return VK_NULL_HANDLE;
@@ -1630,7 +1756,7 @@ extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, T
                 rw, rh, ow, oh, dlss.quality_name, real_depth ? "game" : "neutral",
                 motion ? "camera" : "zeros", jitter_x, jitter_y);
     }
-    return dlss.output_view;
+    return motion && !reset ? vector_mb(cb, ow, oh) : dlss.output_view;
 }
 
 #ifdef MK8_DLSS_TEST_API
