@@ -1478,9 +1478,13 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
 // Experimental Vector Motion Blur: separate output, original DLSS image untouched.
 static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     const char *setting = getenv("MK8_VECTOR_MB");
-    if (!setting || dlss.mb_failed || getenv("MK8_DLSS_FG")) return dlss.output_view;
+    if (!setting) setting = "100"; // Experimental build: active by default, no launcher env required.
+    if (dlss.mb_failed || mk8_dlss_fg_enabled()) {
+        static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: %s\n",dlss.mb_failed?"pipeline failed":"frame generation active");warned=true;}
+        return dlss.output_view;
+    }
     const char *inverted = getenv("MK8_DLSS_DEPTH_INVERTED");
-    if (inverted && atoi(inverted)) return dlss.output_view;
+    if (inverted && atoi(inverted)) { static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: inverted depth not supported\n");warned=true;} return dlss.output_view; }
     char *end = NULL;
     float shutter = strtof(setting, &end);
     if (end == setting || *end || !isfinite(shutter) || shutter <= 0.f) return dlss.output_view;
@@ -1581,7 +1585,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.1 active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.2 active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
@@ -1756,7 +1760,12 @@ extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, T
                 rw, rh, ow, oh, dlss.quality_name, real_depth ? "game" : "neutral",
                 motion ? "camera" : "zeros", jitter_x, jitter_y);
     }
-    return motion && !reset ? vector_mb(cb, ow, oh) : dlss.output_view;
+    if (!motion || reset) {
+        static unsigned skipped=0;
+        if(skipped++<8) fprintf(stderr,"[vector-mb] bypass: motion=%d reset=%d real_depth=%d\n",motion,reset,real_depth);
+        return dlss.output_view;
+    }
+    return vector_mb(cb, ow, oh);
 }
 
 #ifdef MK8_DLSS_TEST_API
