@@ -1477,9 +1477,38 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
 
 extern "C" VkImageView mk8_mb_hud_mask(const void *color);
 // Experimental Vector Motion Blur: separate output, original DLSS image untouched.
+// Live overrides in the runtime data root. Complete numeric record only; retain last valid values.
+struct MbLive { float shutter, kart, gain; int debug, flip; };
+static MbLive mb_live_controls(void) {
+    static MbLive s={50.f,100.f,150.f,0,0};
+    static bool initialized=false;
+    static unsigned tick=0;
+    if(!initialized){
+        initialized=true;
+        const char *v=getenv("MK8_VECTOR_MB"); if(v && isfinite(atof(v)))s.shutter=(float)atof(v);
+        v=getenv("MK8_MB_DEBUG"); if(v)s.debug=atoi(v);
+        v=getenv("MK8_MB_FLIP_Y"); if(v)s.flip=atoi(v)?1:0;
+    }
+    if((tick++%15)==0){
+        FILE *f=fopen("vector-mb-live.txt","r");
+        if(f){
+            MbLive n={}; char extra;
+            int count=fscanf(f,"%f %d %d %f %f %c",&n.shutter,&n.debug,&n.flip,&n.kart,&n.gain,&extra);
+            fclose(f);
+            if(count==5 && isfinite(n.shutter) && isfinite(n.kart) && isfinite(n.gain) &&
+               n.shutter>=0 && n.shutter<=200 && n.debug>=0 && n.debug<=3 && n.flip>=0 && n.flip<=1 &&
+               n.kart>=0 && n.kart<=100 && n.gain>=50 && n.gain<=300){
+                if(s.shutter!=n.shutter || s.debug!=n.debug || s.flip!=n.flip || s.kart!=n.kart || s.gain!=n.gain)
+                    fprintf(stderr,"[vector-mb] live shutter=%.0f debug=%d flip=%d kart=%.0f gain=%.0f\n",n.shutter,n.debug,n.flip,n.kart,n.gain);
+                s=n;
+            }
+        }
+    }
+    if(s.shutter<0)s.shutter=0; if(s.shutter>200)s.shutter=200;
+    return s;
+}
 static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkImageView hud_mask) {
-    const char *setting = getenv("MK8_VECTOR_MB");
-    if (!setting) setting = "50"; // Experimental build: active by default, no launcher env required.
+    MbLive live=mb_live_controls();
     static bool trace_version = false;
     if (!trace_version) { fprintf(stderr, "[vector-mb] HUD trace build: create vector-mb-capture.txt in game data cwd during a race\n"); trace_version = true; }
     const bool legacy = getenv("MK8_MB_LEGACY") != NULL;
@@ -1490,10 +1519,8 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     }
     const char *inverted = getenv("MK8_DLSS_DEPTH_INVERTED");
     if (inverted && atoi(inverted)) { static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: inverted depth not supported\n");warned=true;} return dlss.output_view; }
-    char *end = NULL;
-    float shutter = strtof(setting, &end);
-    if (end == setting || *end || !isfinite(shutter) || shutter <= 0.f) return dlss.output_view;
-    if (shutter > 200.f) shutter = 200.f;
+    float shutter=live.shutter;
+    if(shutter<=0.f && live.debug==0) return dlss.output_view;
     if (!dlss.mb_pipeline) {
         VkDescriptorSetLayoutBinding bindings[6] = {
             {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
@@ -1515,7 +1542,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "layout(binding=1) uniform sampler2D velocityTex;\n"
         "layout(binding=2) uniform sampler2D depthTex;\n"
         "layout(binding=3,rgba8) uniform writeonly image2D outTex;\n"
-        "layout(binding=4) uniform U { vec4 settings; } u;\n"
+        "layout(binding=4) uniform U { vec4 settings; vec4 tuning; } u;\n"
         "layout(binding=5) uniform sampler2D hudMask;\n"
         "ivec2 cell(vec2 uv,ivec2 sz) {return clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1);}\n"
         "float dep(ivec2 q,ivec2 sz) {return max(1e-5,1.0-texelFetch(depthTex,clamp(q,ivec2(0),sz-1),0).r);}\n"
@@ -1541,7 +1568,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   vec3 vis=vec3(clamp(vec2(0.5)+px/64.0,0.0,1.0),clamp(length(px)/32.0,0.0,1.0));\n"
         "   imageStore(outTex,p,vec4(mix(vis,base.rgb,h),base.a));return;\n"
         " }\n"
-        " if(u.settings.z>1.5){imageStore(outTex,p,vec4(vec3(h),1.0));return;}\n"
+        " if(u.settings.z>1.5 && u.settings.z<2.5){imageStore(outTex,p,vec4(vec3(h),1.0));return;}\n"
         " // Depth-guided velocity smoothing; never interpolate across silhouettes.\n"
         " vec2 vel=raw;float vw=1.0;\n"
         " for(int j=0;j<4;j++){\n"
@@ -1555,21 +1582,23 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   w*=1.0-smoothstep(0.002,0.012,length(n-raw));\n"
         "   vel+=n*w;vw+=w;\n"
         " }\n"
-        " vec2 v=vel/vw*u.settings.x;\n"
+        " vec2 v=vel/vw*u.settings.x*u.tuning.y;\n"
         " float protect=h;\n"
-        " // Protect prominent near foreground around the chase-camera subject.\n"
-        " if(uv.y>0.30 && abs(uv.x-0.5)<0.25){\n"
-        "   int dx=max(2,int(float(rs.x)*0.15));\n"
-        "   float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
-        "   float nearWeight=smoothstep(0.035,0.18,(z-ref)/max(z,1e-5));\n"
-        "   float center=(1.0-smoothstep(0.13,0.25,abs(uv.x-0.5)))*smoothstep(0.30,0.47,uv.y);\n"
-        "   protect=max(protect,nearWeight*center);\n"
-        " }\n"
+        " // Chase-camera subject protection, independent of HUD. Soft screen-space safety region.\n"
+        " float cx=(uv.x-0.5)/0.19;\n"
+        " float cy=(uv.y-0.73)/0.24;\n"
+        " float region=1.0-smoothstep(0.55,1.25,length(vec2(cx,cy)));\n"
+        " int dx=max(2,int(float(rs.x)*0.17));\n"
+        " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
+        " float nearWeight=smoothstep(0.018,0.12,(z-ref)/max(z,1e-5));\n"
+        " float kart=max(region*0.85,region*nearWeight)*u.tuning.x;\n"
+        " protect=max(protect,kart);\n"
+        " if(u.settings.z>2.5){imageStore(outTex,p,vec4(vec3(kart),1.0));return;}\n"
         " v*=1.0-protect;\n"
         " // Limit in aspect-correct screen units, not separately on X and Y.\n"
         " vec2 metric=vec2(float(sz.x)/float(sz.y),1.0);\n"
         " float speed=length(v*metric);\n"
-        " v/=1.0+speed/0.045;\n"
+        " v/=1.0+speed/0.12;\n"
         " float extent=length(v*vec2(sz));\n"
         " if(extent<0.5||protect>0.995){imageStore(outTex,p,base);return;}\n"
         " vec3 sum=vec3(0.0);float total=0.0;\n"
@@ -1578,10 +1607,10 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   vec2 q=uv+v*t;\n"
         "   if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(1))))continue;\n"
         "   ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
-        "   float w=1.0-smoothstep(0.018,0.085,abs(d-z)/max(z,1e-5));\n"
-        "   w*=1.0-smoothstep(0.012,0.045,max(d-z,0.0)/max(z,1e-5));\n"
+        "   float w=1.0-smoothstep(0.035,0.16,abs(d-z)/max(z,1e-5));\n"
+        "   w*=1.0-smoothstep(0.02,0.075,max(d-z,0.0)/max(z,1e-5));\n"
         "   w*=1.0-hud(q);\n"
-        "   w*=0.5+0.5*cos(6.2831853*t);\n"
+        "   w*=0.7+0.3*cos(6.2831853*t);\n"
         "   if(w>0.0){sum+=texture(colorTex,q).rgb*w;total+=w;}\n"
         " }\n"
         " vec3 blurred=total>1e-4?sum/total:base.rgb;\n"
@@ -1605,9 +1634,9 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         if(dlss.mb_output)dlss.mb_view=image_view_of(dlss.mb_output,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_ASPECT_COLOR_BIT);
     }
     if(!dlss.mb_view){dlss.mb_failed=true;return dlss.output_view;}
-    VkSpan span=fsr_vk_uniform(16);
+    VkSpan span=fsr_vk_uniform(32);
     float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=(!legacy && hud_mask)?1.f:0.f;u[2]=0.f;u[3]=0.f;
-    { const char *d=getenv("MK8_MB_DEBUG"); if(d)u[2]=(float)atoi(d); const char *f=getenv("MK8_MB_FLIP_Y"); if(f)u[3]=atoi(f)?1.f:0.f; }
+    u[2]=(float)live.debug;u[3]=(float)live.flip;u[4]=live.kart/100.f;u[5]=live.gain/100.f;u[6]=u[7]=0.f;
     VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
     if(!set)return dlss.output_view;
     barrier(cb,dlss.output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
@@ -1620,7 +1649,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         {sampler,dlss.motion_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {sampler,dlss.depth_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {VK_NULL_HANDLE,dlss.mb_view,VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo bi={span.buf,span.off,16};
+    VkDescriptorBufferInfo bi={span.buf,span.off,32};
     VkDescriptorImageInfo hi={sampler,hud_mask?hud_mask:dlss.output_view,VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet writes[6]={};
     for(unsigned i=0;i<6;i++){
@@ -1636,7 +1665,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.5 HUD-aware weighted active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.6 live HUD-aware active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
