@@ -1475,12 +1475,15 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
     return true;
 }
 
+extern "C" VkImageView mk8_mb_hud_mask(const void *color);
 // Experimental Vector Motion Blur: separate output, original DLSS image untouched.
-static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
+static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkImageView hud_mask) {
     const char *setting = getenv("MK8_VECTOR_MB");
     if (!setting) setting = "50"; // Experimental build: active by default, no launcher env required.
     static bool trace_version = false;
     if (!trace_version) { fprintf(stderr, "[vector-mb] HUD trace build: create vector-mb-capture.txt in game data cwd during a race\n"); trace_version = true; }
+    const bool legacy = getenv("MK8_MB_LEGACY") != NULL;
+    if (!legacy && !hud_mask) return dlss.output_view;
     if (dlss.mb_failed || mk8_dlss_fg_enabled()) {
         static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: %s\n",dlss.mb_failed?"pipeline failed":"frame generation active");warned=true;}
         return dlss.output_view;
@@ -1492,14 +1495,15 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     if (end == setting || *end || !isfinite(shutter) || shutter <= 0.f) return dlss.output_view;
     if (shutter > 200.f) shutter = 200.f;
     if (!dlss.mb_pipeline) {
-        VkDescriptorSetLayoutBinding bindings[5] = {
+        VkDescriptorSetLayoutBinding bindings[6] = {
             {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
             {1,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
             {2,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
             {3,VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
-            {4,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL}};
+            {4,VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
+            {5,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL}};
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount=5; li.pBindings=bindings;
+        li.bindingCount=6; li.pBindings=bindings;
         if (vkCreateDescriptorSetLayout(g_vk.dev,&li,NULL,&dlss.mb_layout)!=VK_SUCCESS) {dlss.mb_failed=true;return dlss.output_view;}
         VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pi.setLayoutCount=1; pi.pSetLayouts=&dlss.mb_layout;
@@ -1512,9 +1516,11 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
         "layout(binding=2) uniform sampler2D depthTex;\n"
         "layout(binding=3,rgba8) uniform writeonly image2D outTex;\n"
         "layout(binding=4) uniform U { vec4 settings; } u;\n"
+        "layout(binding=5) uniform sampler2D hudMask;\n"
         "ivec2 cell(vec2 uv,ivec2 sz) {return clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1);}\n"
         "float dep(ivec2 q,ivec2 sz) {return max(1e-5,1.0-texelFetch(depthTex,clamp(q,ivec2(0),sz-1),0).r);}\n"
         "float hud(vec2 uv){\n"
+        " if(u.settings.y>0.5) return smoothstep(0.01,0.15,texture(hudMask,uv).r);\n"
         " float left=1.0-smoothstep(0.18,0.23,uv.x);\n"
         " float right=smoothstep(0.73,0.80,uv.x);\n"
         " return max(left*(1.0-smoothstep(0.23,0.28,uv.y)),max(left,right)*smoothstep(0.69,0.76,uv.y));\n"
@@ -1566,7 +1572,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     }
     if(!dlss.mb_view){dlss.mb_failed=true;return dlss.output_view;}
     VkSpan span=fsr_vk_uniform(16);
-    float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=u[2]=u[3]=0.f;
+    float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=(!legacy && hud_mask)?1.f:0.f;u[2]=u[3]=0.f;
     VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
     if(!set)return dlss.output_view;
     barrier(cb,dlss.output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
@@ -1580,21 +1586,22 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
         {sampler,dlss.depth_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {VK_NULL_HANDLE,dlss.mb_view,VK_IMAGE_LAYOUT_GENERAL}};
     VkDescriptorBufferInfo bi={span.buf,span.off,16};
-    VkWriteDescriptorSet writes[5]={};
-    for(unsigned i=0;i<5;i++){
+    VkDescriptorImageInfo hi={sampler,hud_mask?hud_mask:dlss.output_view,VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet writes[6]={};
+    for(unsigned i=0;i<6;i++){
         writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=set;
         writes[i].dstBinding=i;writes[i].descriptorCount=1;
         writes[i].descriptorType=i==4?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:(i==3?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
-        if(i==4)writes[i].pBufferInfo=&bi;else writes[i].pImageInfo=&di[i];
+        if(i==4)writes[i].pBufferInfo=&bi;else if(i==5)writes[i].pImageInfo=&hi;else writes[i].pImageInfo=&di[i];
     }
-    vkUpdateDescriptorSets(g_vk.dev,5,writes,0,NULL);
+    vkUpdateDescriptorSets(g_vk.dev,6,writes,0,NULL);
     vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,dlss.mb_pipeline);
     vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,dlss.mb_pipeline_layout,0,1,&set,0,NULL);
     vkCmdDispatch(cb,(ow+7)/8,(oh+7)/8,1);
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.3 active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.4 HUD-aware active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
@@ -1776,7 +1783,7 @@ extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, T
         if(skipped++<8) fprintf(stderr,"[vector-mb] bypass: motion=%d reset=%d real_depth=%d\n",motion,reset,real_depth);
         return dlss.output_view;
     }
-    VkImageView result = vector_mb(cb, ow, oh);
+    VkImageView result = vector_mb(cb, ow, oh, mk8_mb_hud_mask(color));
     mk8_mb_trace_event(result == dlss.output_view ? "MB_BYPASS" : "MB_DISPATCH", color, depth, ow, oh);
     return result;
 }
