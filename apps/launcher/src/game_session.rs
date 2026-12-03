@@ -45,6 +45,11 @@ pub fn run() -> Result<i32> {
         mk8_installer::validate_installation(&request.install)
     }
     .map_err(|e| format!("validate game installation: {e}"))?;
+    #[cfg(windows)]
+    install_root_runtime_override(
+        &std::env::current_exe().map_err(|e| format!("locate launcher: {e}"))?,
+        &request.install.executable.path,
+    )?;
     crate::vulkan::check(&request.install, &request.local)
         .map_err(|e| format!("check Vulkan: {e}"))?;
     std::env::set_var(
@@ -151,6 +156,44 @@ pub fn run() -> Result<i32> {
     let _ = supervisor::ready();
     let exit = game.wait().map_err(|e| e.to_string())?;
     Ok(exit.code().unwrap_or(1))
+}
+
+
+/// Private development builds: a root-level mk8drecomp.exe is an optional drop-in.
+/// Keep the real launch location (and its DLLs) unchanged. Preserve the original
+/// runtime once per build, and restore it when the override is removed.
+#[cfg(windows)]
+fn install_root_runtime_override(launcher: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    use std::fs;
+    let source = launcher.with_file_name("mk8drecomp.exe");
+    if source == target {
+        return Ok(());
+    }
+    let backup = target.with_extension("exe.vector-original");
+    let temp = target.with_extension("exe.vector-staging");
+    let exists = |p: &std::path::Path| p.try_exists().map_err(|e| e.to_string());
+    if !exists(&source)? {
+        if exists(&backup)? {
+            fs::rename(&backup, target).map_err(|e| format!("restore original runtime: {e}"))?;
+        }
+        return Ok(());
+    }
+    let bytes = fs::read(&source).map_err(|e| format!("read root runtime: {e}"))?;
+    // Reject truncated/non-x64 PE files before touching the installed runtime.
+    let pe = bytes.get(60..64).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    if !bytes.starts_with(b"MZ") || !pe.and_then(|i| i.checked_add(6).and_then(|end| bytes.get(i..end)))
+        .is_some_and(|h| h == b"PE\x00\x00\x64\x86") {
+        return Err("Root mk8drecomp.exe is not a Windows x64 executable.".into());
+    }
+    if fs::read(target).map_err(|e| e.to_string())? == bytes {
+        return Ok(());
+    }
+    if !exists(&backup)? {
+        fs::copy(target, &backup).map_err(|e| format!("back up original runtime: {e}"))?;
+    }
+    fs::write(&temp, &bytes).map_err(|e| format!("stage root runtime: {e}"))?;
+    fs::rename(&temp, target).map_err(|e| format!("install root runtime: {e}"))?;
+    Ok(())
 }
 
 fn ctgp_menu_overlay(request: &Request, pack: &std::path::Path) -> Result<Option<PathBuf>> {

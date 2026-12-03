@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'crates/installer/src/lib.rs'
+      - 'apps/launcher/src/game_session.rs'
       - '.github/workflows/vector-launcher.yml'
 permissions:
   contents: read
