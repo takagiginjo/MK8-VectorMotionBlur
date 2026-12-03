@@ -1478,7 +1478,7 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
 // Experimental Vector Motion Blur: separate output, original DLSS image untouched.
 static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     const char *setting = getenv("MK8_VECTOR_MB");
-    if (!setting) setting = "100"; // Experimental build: active by default, no launcher env required.
+    if (!setting) setting = "50"; // Experimental build: active by default, no launcher env required.
     if (dlss.mb_failed || mk8_dlss_fg_enabled()) {
         static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: %s\n",dlss.mb_failed?"pipeline failed":"frame generation active");warned=true;}
         return dlss.output_view;
@@ -1512,6 +1512,11 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
         "layout(binding=4) uniform U { vec4 settings; } u;\n"
         "ivec2 cell(vec2 uv,ivec2 sz) {return clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1);}\n"
         "float dep(ivec2 q,ivec2 sz) {return max(1e-5,1.0-texelFetch(depthTex,clamp(q,ivec2(0),sz-1),0).r);}\n"
+        "float hud(vec2 uv){\n"
+        " float left=1.0-smoothstep(0.18,0.23,uv.x);\n"
+        " float right=smoothstep(0.73,0.80,uv.x);\n"
+        " return max(left*(1.0-smoothstep(0.23,0.28,uv.y)),max(left,right)*smoothstep(0.69,0.76,uv.y));\n"
+        "}\n"
         "void main(){\n"
         " ivec2 p=ivec2(gl_GlobalInvocationID.xy),sz=imageSize(outTex),rs=textureSize(depthTex,0);\n"
         " if(any(greaterThanEqual(p,sz)))return;\n"
@@ -1527,9 +1532,10 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
         " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
         " protect=smoothstep(0.10,0.35,(z-ref)/max(z,1e-5));\n"
         " }\n"
+        " protect=max(protect,hud(uv));\n"
         " v*= (1.0-protect)*(1.0-protect);\n"
         " if(any(isnan(v))||any(isinf(v))||length(v)>0.35||length(v*vec2(sz))<0.5){imageStore(outTex,p,base);return;}\n"
-        " v*=min(1.0,0.08/max(length(v),1e-6));\n"
+        " v*=min(1.0,0.035/max(length(v),1e-6));\n"
         " vec3 sum=base.rgb;float total=1.0;\n"
         " for(int i=0;i<32;i++){\n"
         " vec2 q=uv+v*((float(i)+0.5)/32.0-0.5);\n"
@@ -1537,7 +1543,8 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
         " ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
         " float w=1.0-smoothstep(0.06,0.20,abs(d-z)/max(z,1e-5));\n"
         " w*=1.0-smoothstep(0.025,0.09,max(d-z,0.0)/max(z,1e-5));\n"
-        " if(w>0.0){sum+=texelFetch(colorTex,cell(q,sz),0).rgb*w;total+=w;}\n"
+        " w*=1.0-hud(q);\n"
+        " if(w>0.0){sum+=texture(colorTex,q).rgb*w;total+=w;}\n"
         " }\n"
         " imageStore(outTex,p,vec4(mix(sum/total,base.rgb,protect),base.a));\n"
         "}\n";
@@ -1585,7 +1592,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.2 active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.3 active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 

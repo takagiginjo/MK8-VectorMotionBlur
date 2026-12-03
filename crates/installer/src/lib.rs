@@ -117,14 +117,17 @@ pub fn validate_candidate(install: &Installation) -> Result<()> {
 }
 
 fn validate_files(install: &Installation) -> Result<()> {
-    verify(&install.executable)?;
+    // Private renderer development: permit replacing the host executable, not guest files.
+    if !install.executable.path.is_file() {
+        return Err(format!("Runtime ausente: {}", install.executable.path.display()));
+    }
     for key in ["npdm", "main", "sdk", "subsdk0", "gamelib"] {
         if !install.files.contains_key(key) {
             return Err(format!("Instalação sem {key}"));
         }
     }
     for file in install.files.values() {
-        verify(file)?;
+        if file.path != install.executable.path { verify(file)?; }
     }
     let romfs = install.data_root.join("extracted").join("romfs");
     if !romfs.is_dir() {
