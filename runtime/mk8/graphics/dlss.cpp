@@ -1532,29 +1532,63 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " vec4 base=texelFetch(colorTex,p,0);\n"
         " ivec2 c=cell(uv,rs);\n"
         " float z=dep(c,rs);\n"
-        " vec2 v=texelFetch(velocityTex,c,0).xy/vec2(rs)*u.settings.x;\n"
-        " // Conservative central foreground protection: depth prominence, not a fixed circular mask.\n"
-        " float protect=0.0;\n"
-        " if(uv.y>0.38 && abs(uv.x-0.5)<0.23){\n"
-        " int dx=max(2,int(float(rs.x)*0.13));\n"
-        " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
-        " protect=smoothstep(0.10,0.35,(z-ref)/max(z,1e-5));\n"
+        " vec2 raw=texelFetch(velocityTex,c,0).xy/vec2(textureSize(velocityTex,0));\n"
+        " if(u.settings.w>0.5) raw.y=-raw.y;\n"
+        " if(any(isnan(raw))||any(isinf(raw))||length(raw)>0.35){imageStore(outTex,p,base);return;}\n"
+        " float h=hud(uv);\n"
+        " if(u.settings.z>0.5 && u.settings.z<1.5){\n"
+        "   vec2 px=raw*vec2(sz);\n"
+        "   vec3 vis=vec3(clamp(vec2(0.5)+px/64.0,0.0,1.0),clamp(length(px)/32.0,0.0,1.0));\n"
+        "   imageStore(outTex,p,vec4(mix(vis,base.rgb,h),base.a));return;\n"
         " }\n"
-        " protect=max(protect,hud(uv));\n"
-        " v*= (1.0-protect)*(1.0-protect);\n"
-        " if(any(isnan(v))||any(isinf(v))||length(v)>0.35||length(v*vec2(sz))<0.5){imageStore(outTex,p,base);return;}\n"
-        " v*=min(1.0,0.035/max(length(v),1e-6));\n"
-        " vec3 sum=base.rgb;float total=1.0;\n"
+        " if(u.settings.z>1.5){imageStore(outTex,p,vec4(vec3(h),1.0));return;}\n"
+        " // Depth-guided velocity smoothing; never interpolate across silhouettes.\n"
+        " vec2 vel=raw;float vw=1.0;\n"
+        " for(int j=0;j<4;j++){\n"
+        "   ivec2 off=j==0?ivec2(1,0):j==1?ivec2(-1,0):j==2?ivec2(0,1):ivec2(0,-1);\n"
+        "   ivec2 k=clamp(c+off,ivec2(0),rs-1);\n"
+        "   float d=dep(k,rs);\n"
+        "   vec2 n=texelFetch(velocityTex,k,0).xy/vec2(textureSize(velocityTex,0));\n"
+        "   if(u.settings.w>0.5)n.y=-n.y;\n"
+        "   if(any(isnan(n))||any(isinf(n))||length(n)>0.35)continue;\n"
+        "   float w=1.0-smoothstep(0.012,0.055,abs(d-z)/max(z,1e-5));\n"
+        "   w*=1.0-smoothstep(0.002,0.012,length(n-raw));\n"
+        "   vel+=n*w;vw+=w;\n"
+        " }\n"
+        " vec2 v=vel/vw*u.settings.x;\n"
+        " float protect=h;\n"
+        " // Protect prominent near foreground around the chase-camera subject.\n"
+        " if(uv.y>0.30 && abs(uv.x-0.5)<0.25){\n"
+        "   int dx=max(2,int(float(rs.x)*0.15));\n"
+        "   float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
+        "   float nearWeight=smoothstep(0.035,0.18,(z-ref)/max(z,1e-5));\n"
+        "   float center=(1.0-smoothstep(0.13,0.25,abs(uv.x-0.5)))*smoothstep(0.30,0.47,uv.y);\n"
+        "   protect=max(protect,nearWeight*center);\n"
+        " }\n"
+        " v*=1.0-protect;\n"
+        " // Limit in aspect-correct screen units, not separately on X and Y.\n"
+        " vec2 metric=vec2(float(sz.x)/float(sz.y),1.0);\n"
+        " float speed=length(v*metric);\n"
+        " v/=1.0+speed/0.045;\n"
+        " float extent=length(v*vec2(sz));\n"
+        " if(extent<0.5||protect>0.995){imageStore(outTex,p,base);return;}\n"
+        " vec3 sum=vec3(0.0);float total=0.0;\n"
         " for(int i=0;i<32;i++){\n"
-        " vec2 q=uv+v*((float(i)+0.5)/32.0-0.5);\n"
-        " if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(1))))continue;\n"
-        " ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
-        " float w=1.0-smoothstep(0.06,0.20,abs(d-z)/max(z,1e-5));\n"
-        " w*=1.0-smoothstep(0.025,0.09,max(d-z,0.0)/max(z,1e-5));\n"
-        " w*=1.0-hud(q);\n"
-        " if(w>0.0){sum+=texture(colorTex,q).rgb*w;total+=w;}\n"
+        "   float t=(float(i)+0.5)/32.0-0.5;\n"
+        "   vec2 q=uv+v*t;\n"
+        "   if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(1))))continue;\n"
+        "   ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
+        "   float w=1.0-smoothstep(0.018,0.085,abs(d-z)/max(z,1e-5));\n"
+        "   w*=1.0-smoothstep(0.012,0.045,max(d-z,0.0)/max(z,1e-5));\n"
+        "   w*=1.0-hud(q);\n"
+        "   w*=0.5+0.5*cos(6.2831853*t);\n"
+        "   if(w>0.0){sum+=texture(colorTex,q).rgb*w;total+=w;}\n"
         " }\n"
-        " imageStore(outTex,p,vec4(mix(sum/total,base.rgb,protect),base.a));\n"
+        " vec3 blurred=total>1e-4?sum/total:base.rgb;\n"
+        " float confidence=smoothstep(1.0,5.0,total);\n"
+        " protect=max(protect,1.0-confidence);\n"
+        " protect=max(protect,1.0-smoothstep(0.5,2.0,extent));\n"
+        " imageStore(outTex,p,vec4(mix(blurred,base.rgb,protect),base.a));\n"
         "}\n";
         VkShaderModule module=fsr_vk_compile_glsl(source,VK_SHADER_STAGE_COMPUTE_BIT,"vector_mb");
         if (!module) {dlss.mb_failed=true;return dlss.output_view;}
@@ -1572,7 +1606,8 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     }
     if(!dlss.mb_view){dlss.mb_failed=true;return dlss.output_view;}
     VkSpan span=fsr_vk_uniform(16);
-    float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=(!legacy && hud_mask)?1.f:0.f;u[2]=u[3]=0.f;
+    float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=(!legacy && hud_mask)?1.f:0.f;u[2]=0.f;u[3]=0.f;
+    { const char *d=getenv("MK8_MB_DEBUG"); if(d)u[2]=(float)atoi(d); const char *f=getenv("MK8_MB_FLIP_Y"); if(f)u[3]=atoi(f)?1.f:0.f; }
     VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
     if(!set)return dlss.output_view;
     barrier(cb,dlss.output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
@@ -1601,7 +1636,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.4 HUD-aware active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.5 HUD-aware weighted active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
