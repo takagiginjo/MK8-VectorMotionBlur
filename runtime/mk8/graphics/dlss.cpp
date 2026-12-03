@@ -1479,6 +1479,8 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
 static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     const char *setting = getenv("MK8_VECTOR_MB");
     if (!setting) setting = "50"; // Experimental build: active by default, no launcher env required.
+    static bool trace_version = false;
+    if (!trace_version) { fprintf(stderr, "[vector-mb] HUD trace build: create vector-mb-capture.txt in game data cwd during a race\n"); trace_version = true; }
     if (dlss.mb_failed || mk8_dlss_fg_enabled()) {
         static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: %s\n",dlss.mb_failed?"pipeline failed":"frame generation active");warned=true;}
         return dlss.output_view;

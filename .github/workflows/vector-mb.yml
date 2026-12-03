@@ -6,6 +6,7 @@ on:
     paths:
       - 'runtime/mk8/graphics/**'
       - 'toolchain/host.py'
+      - 'toolchain/diagnostic_capture.py'
       - '.github/workflows/vector-mb.yml'
 permissions:
   contents: read
