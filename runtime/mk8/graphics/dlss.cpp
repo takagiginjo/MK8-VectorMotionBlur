@@ -1598,6 +1598,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     return dlss.mb_view;
 }
 
+extern "C" void mk8_mb_trace_event(const char *, const void *, const void *, unsigned, unsigned);
 extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, TexBackend *depth, uint32_t rw,
                                         uint32_t rh, uint32_t ow, uint32_t oh, float frame_ms) {
     if (!getenv("MK8_DLSS")) return VK_NULL_HANDLE;
@@ -1754,6 +1755,7 @@ extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, T
     dlss.reset_next = false;
     dlss.set_i(dlss.params, MK8_NGX_PARAM_RESET, reset ? 1 : 0);
 
+    mk8_mb_trace_event("DLSS_EVALUATE", color, depth, rw, rh);
     int rc = dlss.evaluate(cb, dlss.handle, dlss.params, NULL);
     if (MK8_NGX_FAILED(rc)) {
         dlss.reset_next = true;
@@ -1774,7 +1776,9 @@ extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, T
         if(skipped++<8) fprintf(stderr,"[vector-mb] bypass: motion=%d reset=%d real_depth=%d\n",motion,reset,real_depth);
         return dlss.output_view;
     }
-    return vector_mb(cb, ow, oh);
+    VkImageView result = vector_mb(cb, ow, oh);
+    mk8_mb_trace_event(result == dlss.output_view ? "MB_BYPASS" : "MB_DISPATCH", color, depth, ow, oh);
+    return result;
 }
 
 #ifdef MK8_DLSS_TEST_API
