@@ -22,6 +22,11 @@ CALL = ANCHOR + """    if (mk8_temporal_requested()) { extern VkImageView mk8_fs
           post_pass(cb, "depth_copy.frag", &dv, 1, copy, dpc, false);
           fsr_depth = copy;
       }
+      if (getenv("MK8_DLSS") && (ow < b->width || oh < b->height)) {
+          extern VkImageView mk8_mb_native(VkCommandBuffer, TexBackend *, TexBackend *, VkImageView);
+          VkImageView mb = mk8_mb_native(cb, b, fsr_depth, v);
+          if (mb) { vk_full_barrier(cb); vk_frame_resume(); return mb; }
+      }
       VkImageView fsr4 = mk8_fsr4_upscale(cb, b, fsr_depth, b->width, b->height, ow, oh, 16.7f);
       if (fsr4) mk8_graphics_result(getenv("MK8_DLSS") ? "dlss" : getenv("MK8_FSR_VERSION"), b->width, b->height, ow, oh);
       if (fsr4) { vk_full_barrier(cb); vk_frame_resume(); return fsr4; } }

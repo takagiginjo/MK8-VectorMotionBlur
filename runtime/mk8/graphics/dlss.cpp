@@ -1424,7 +1424,7 @@ static bool create_output(uint32_t ow, uint32_t oh) {
 
 static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh) {
     if (dlss.handle && dlss.rw == rw && dlss.rh == rh && dlss.ow == ow && dlss.oh == oh) return true;
-    if (dlss.handle || dlss.output) destroy_feature_images();
+    if (dlss.handle || dlss.output || dlss.motion || dlss.mb_output) destroy_feature_images();
     if (!create_output(ow, oh)) {
         snprintf(dlss.probe.reason, sizeof dlss.probe.reason, "cannot create the %ux%u DLSS output image", ow,
                  oh);
@@ -1507,20 +1507,20 @@ static MbLive mb_live_controls(void) {
     if(s.shutter<0)s.shutter=0; if(s.shutter>200)s.shutter=200;
     return s;
 }
-static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkImageView hud_mask) {
+static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkImageView hud_mask, VkImage input_image, VkImageView input_view) {
     MbLive live=mb_live_controls();
     static bool trace_version = false;
     if (!trace_version) { fprintf(stderr, "[vector-mb] HUD trace build: create vector-mb-capture.txt in game data cwd during a race\n"); trace_version = true; }
     const bool legacy = getenv("MK8_MB_LEGACY") != NULL;
-    if (!legacy && !hud_mask) return dlss.output_view;
+    if (!legacy && !hud_mask) return input_view;
     if (dlss.mb_failed || mk8_dlss_fg_enabled()) {
         static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: %s\n",dlss.mb_failed?"pipeline failed":"frame generation active");warned=true;}
-        return dlss.output_view;
+        return input_view;
     }
     const char *inverted = getenv("MK8_DLSS_DEPTH_INVERTED");
-    if (inverted && atoi(inverted)) { static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: inverted depth not supported\n");warned=true;} return dlss.output_view; }
+    if (inverted && atoi(inverted)) { static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: inverted depth not supported\n");warned=true;} return input_view; }
     float shutter=live.shutter;
-    if(shutter<=0.f && live.debug==0) return dlss.output_view;
+    if(shutter<=0.f && live.debug==0) return input_view;
     if (!dlss.mb_pipeline) {
         VkDescriptorSetLayoutBinding bindings[6] = {
             {0,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL},
@@ -1531,10 +1531,10 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
             {5,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL}};
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         li.bindingCount=6; li.pBindings=bindings;
-        if (vkCreateDescriptorSetLayout(g_vk.dev,&li,NULL,&dlss.mb_layout)!=VK_SUCCESS) {dlss.mb_failed=true;return dlss.output_view;}
+        if (vkCreateDescriptorSetLayout(g_vk.dev,&li,NULL,&dlss.mb_layout)!=VK_SUCCESS) {dlss.mb_failed=true;return input_view;}
         VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pi.setLayoutCount=1; pi.pSetLayouts=&dlss.mb_layout;
-        if (vkCreatePipelineLayout(g_vk.dev,&pi,NULL,&dlss.mb_pipeline_layout)!=VK_SUCCESS) {dlss.mb_failed=true;return dlss.output_view;}
+        if (vkCreatePipelineLayout(g_vk.dev,&pi,NULL,&dlss.mb_pipeline_layout)!=VK_SUCCESS) {dlss.mb_failed=true;return input_view;}
         static const char *source =
         "#version 450\n"
         "layout(local_size_x=8,local_size_y=8) in;\n"
@@ -1628,37 +1628,37 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " imageStore(outTex,p,vec4(mix(blurred,base.rgb,protect),base.a));\n"
         "}\n";
         VkShaderModule module=fsr_vk_compile_glsl(source,VK_SHADER_STAGE_COMPUTE_BIT,"vector_mb");
-        if (!module) {dlss.mb_failed=true;return dlss.output_view;}
+        if (!module) {dlss.mb_failed=true;return input_view;}
         VkComputePipelineCreateInfo ci={VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";
         ci.layout=dlss.mb_pipeline_layout;
         VkResult result=vkCreateComputePipelines(g_vk.dev,g_vk.pcache,1,&ci,NULL,&dlss.mb_pipeline);
         vkDestroyShaderModule(g_vk.dev,module,NULL);
-        if(result!=VK_SUCCESS){dlss.mb_failed=true;return dlss.output_view;}
+        if(result!=VK_SUCCESS){dlss.mb_failed=true;return input_view;}
     }
     if (!dlss.mb_output) {
         dlss.mb_output=make_image(VK_FORMAT_R8G8B8A8_UNORM,ow,oh,VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT,&dlss.mb_mem);
         if(dlss.mb_output)dlss.mb_view=image_view_of(dlss.mb_output,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_ASPECT_COLOR_BIT);
     }
-    if(!dlss.mb_view){dlss.mb_failed=true;return dlss.output_view;}
+    if(!dlss.mb_view){dlss.mb_failed=true;return input_view;}
     VkSpan span=fsr_vk_uniform(32);
     float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=(!legacy && hud_mask)?1.f:0.f;u[2]=0.f;u[3]=0.f;
     u[2]=(float)live.debug;u[3]=(float)live.flip;u[4]=live.kart/100.f;u[5]=live.gain/100.f;u[6]=u[7]=0.f;
     VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
-    if(!set)return dlss.output_view;
-    barrier(cb,dlss.output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
+    if(!set)return input_view;
+    barrier(cb,input_image,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,dlss.mb_primed?VK_IMAGE_LAYOUT_GENERAL:VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,
             dlss.mb_primed?VK_ACCESS_SHADER_READ_BIT:0,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     dlss.mb_primed=true;
     VkSampler sampler=fsr_vk_default_sampler(false);
-    VkDescriptorImageInfo di[4]={{fsr_vk_default_sampler(true),dlss.output_view,VK_IMAGE_LAYOUT_GENERAL},
+    VkDescriptorImageInfo di[4]={{fsr_vk_default_sampler(true),input_view,VK_IMAGE_LAYOUT_GENERAL},
         {sampler,dlss.motion_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {sampler,dlss.depth_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {VK_NULL_HANDLE,dlss.mb_view,VK_IMAGE_LAYOUT_GENERAL}};
     VkDescriptorBufferInfo bi={span.buf,span.off,32};
-    VkDescriptorImageInfo hi={sampler,hud_mask?hud_mask:dlss.output_view,VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo hi={sampler,hud_mask?hud_mask:input_view,VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet writes[6]={};
     for(unsigned i=0;i<6;i++){
         writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;writes[i].dstSet=set;
@@ -1673,11 +1673,41 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.8 geometry-probe HUD-aware active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.9 native-compatible HUD-aware active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
 extern "C" void mk8_mb_trace_event(const char *, const void *, const void *, unsigned, unsigned);
+// Native-size blur fallback: no NGX feature or upscaling dispatch is required.
+extern "C" VkImageView mk8_mb_native(VkCommandBuffer cb, TexBackend *color, TexBackend *depth, VkImageView input) {
+    if (!cb || !color || !color->image || !depth || !depth->image || !input ||
+        !g_fsr_vp_valid || mk8_dlss_fg_enabled() || getenv("MK8_FSR_FG")) return VK_NULL_HANDLE;
+    const uint32_t w=color->width,h=color->height;
+    if(!w || !h || depth->width!=w || depth->height!=h) return VK_NULL_HANDLE;
+    VkImageView mask=mk8_mb_hud_mask(color);
+    if(!mask && !getenv("MK8_MB_LEGACY")) return VK_NULL_HANDLE;
+    // Shared bridge images must not be recycled while a submitted frame references them.
+    if(dlss.handle || dlss.rw!=w || dlss.rh!=h || dlss.ow!=w || dlss.oh!=h){
+        if(dlss.last_use>fsr_vk_completed_seq()) return VK_NULL_HANDLE;
+        destroy_feature_images();
+        dlss.rw=dlss.ow=w; dlss.rh=dlss.oh=h;
+        dlss.reset_next=true;
+    }
+    VkImageAspectFlags aspect=(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT;
+    if(!ensure_motion(cb,w,h) ||
+       !ensure_cached_view(&dlss.depth_view,&dlss.depth_view_image,&dlss.depth_view_format,
+                           &dlss.depth_view_w,&dlss.depth_view_h,depth->image,depth->format,aspect,w,h))
+        return VK_NULL_HANDLE;
+    dlss.last_use=fsr_vk_pending_seq();
+    ScopedSampledImage sampled_depth(cb,depth->image,aspect);
+    if(!run_mv(cb,depth,w,h)){dlss.have_prev=false;return VK_NULL_HANDLE;}
+    VkImageView result=vector_mb(cb,w,h,mask,color->image,input);
+    mk8_mb_trace_event(result==input?"MB_NATIVE_BYPASS":"MB_NATIVE_DISPATCH",color,depth,w,h);
+    static bool logged=false;
+    if(result!=input && !logged){fprintf(stderr,"[vector-mb] native fallback %ux%u (no NGX evaluation)\n",w,h);logged=true;}
+    return result==input?VK_NULL_HANDLE:result;
+}
+
 extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, TexBackend *depth, uint32_t rw,
                                         uint32_t rh, uint32_t ow, uint32_t oh, float frame_ms) {
     if (!getenv("MK8_DLSS")) return VK_NULL_HANDLE;
@@ -1855,7 +1885,7 @@ extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, T
         if(skipped++<8) fprintf(stderr,"[vector-mb] bypass: motion=%d reset=%d real_depth=%d\n",motion,reset,real_depth);
         return dlss.output_view;
     }
-    VkImageView result = vector_mb(cb, ow, oh, mk8_mb_hud_mask(color));
+    VkImageView result = vector_mb(cb, ow, oh, mk8_mb_hud_mask(color), dlss.output, dlss.output_view);
     mk8_mb_trace_event(result == dlss.output_view ? "MB_BYPASS" : "MB_DISPATCH", color, depth, ow, oh);
     return result;
 }
