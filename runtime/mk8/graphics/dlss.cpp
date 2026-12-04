@@ -1476,6 +1476,7 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
 }
 
 extern "C" VkImageView mk8_mb_hud_mask(const void *color);
+extern "C" bool mk8_mb_split_frame(void);
 // Experimental Vector Motion Blur: separate output, original DLSS image untouched.
 // Live overrides in the runtime data root. Complete numeric record only; retain last valid values.
 struct MbLive { float shutter, kart, gain; int debug, flip; };
@@ -1512,7 +1513,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     static bool trace_version = false;
     if (!trace_version) { fprintf(stderr, "[vector-mb] HUD trace build: create vector-mb-capture.txt in game data cwd during a race\n"); trace_version = true; }
     const bool legacy = getenv("MK8_MB_LEGACY") != NULL;
-    if (!pre_hud && !legacy && !hud_mask) return input_view;
+    if (!pre_hud && (mk8_mb_split_frame() || (!legacy && !hud_mask))) return input_view;
     if (dlss.mb_failed || mk8_dlss_fg_enabled()) {
         static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: %s\n",dlss.mb_failed?"pipeline failed":"frame generation active");warned=true;}
         return input_view;
@@ -1554,15 +1555,17 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " return max(left*(1.0-smoothstep(0.23,0.28,uv.y)),max(left,right)*smoothstep(0.69,0.76,uv.y));\n"
         "}\n"
         "float kartMask(vec2 uv,ivec2 rs){\n"
-        " float cx=(uv.x-0.5)/0.18;\n"
-        " float cy=(uv.y-0.70)/0.25;\n"
+        " bool split=u.settings.y< -0.5;\n"
+        " float cx=(uv.x-0.5)/(split?0.32:0.18);\n"
+        " float cy=(uv.y-(split?0.64:0.70))/(split?0.40:0.25);\n"
         " float region=1.0-smoothstep(0.65,1.15,length(vec2(cx,cy)));\n"
         " if(region<0.001)return 0.0;\n"
         " ivec2 c=cell(uv,rs);\n"
         " float z=dep(c,rs);\n"
         " int dx=max(2,int(float(rs.x)*0.15));\n"
         " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
-        " float nearWeight=smoothstep(0.12,0.30,(z-ref)/max(z,1e-5));\n"
+        " if(split){int wide=max(dx,int(float(rs.x)*0.32));float outer=max(dep(c-ivec2(wide,0),rs),dep(c+ivec2(wide,0),rs));ref=min(ref,outer);}\n"
+        " float nearWeight=split?smoothstep(0.035,0.16,(z-ref)/max(z,1e-5)):smoothstep(0.12,0.30,(z-ref)/max(z,1e-5));\n"
         " return region*nearWeight*u.tuning.x;\n"
         "}\n"
         "void main(){\n"
@@ -1601,6 +1604,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " float kart=kartMask(uv,rs);\n"
         " vec2 px=1.0/vec2(sz);\n"
         " kart=max(kart,max(max(kartMask(uv+vec2(px.x,0),rs),kartMask(uv-vec2(px.x,0),rs)),max(kartMask(uv+vec2(0,px.y),rs),kartMask(uv-vec2(0,px.y),rs))));\n"
+        " if(u.settings.y< -0.5){vec2 d=px*3.0;kart=max(kart,max(max(kartMask(uv+vec2(d.x,0),rs),kartMask(uv-vec2(d.x,0),rs)),max(kartMask(uv+vec2(0,d.y),rs),kartMask(uv-vec2(0,d.y),rs))));}\n"
         " protect=max(protect,kart);\n"
         " if(u.settings.z>2.5){imageStore(outTex,p,vec4(vec3(kart),1.0));return;}\n"
         " v*=1.0-protect;\n"
@@ -1686,7 +1690,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.12 dual-camera experimental active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.13 dual-camera refined active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
@@ -1696,6 +1700,7 @@ extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBa
                                    VkImageView input, unsigned player, uint64_t frame) {
     static Dlss states[2];
     static uint64_t last_frame[2]={~0ull,~0ull};
+    static float last_view[2][12],last_proj[2][16];
     if(player>1 || !cb || !color || !depth || !color->image || !depth->image || !input ||
        !g_fsr_vp_valid || mk8_dlss_fg_enabled() || getenv("MK8_FSR_FG"))return VK_NULL_HANDLE;
     Dlss &s=states[player];
@@ -1706,6 +1711,13 @@ extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBa
         destroy_feature_images(s);s.rw=s.ow=w;s.rh=s.oh=h;
     }
     if(last_frame[player]+1!=frame)s.have_prev=false;
+    if(s.have_prev){
+        float similarity=0.f,projection_delta=0.f;
+        for(int r=0;r<3;r++)for(int k=0;k<3;k++)similarity+=last_view[player][r*4+k]*g_fsr_view[r*4+k];
+        for(int k=0;k<16;k++){float delta=g_fsr_proj[k]-last_proj[player][k];if(delta<0)delta=-delta;projection_delta+=delta;}
+        // Reset on abrupt camera cuts, not ordinary steering.
+        if(similarity<2.65f || projection_delta>0.30f)s.have_prev=false;
+    }
     VkImageAspectFlags aspect=(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT;
     if(!ensure_motion(cb,w,h,s) ||
        !ensure_cached_view(&s.depth_view,&s.depth_view_image,&s.depth_view_format,
@@ -1715,6 +1727,8 @@ extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBa
     bool had_prev=s.have_prev;
     if(!run_mv(cb,depth,w,h,s)){s.have_prev=false;return VK_NULL_HANDLE;}
     last_frame[player]=frame;
+    memcpy(last_view[player],g_fsr_view,sizeof last_view[player]);
+    memcpy(last_proj[player],g_fsr_proj,sizeof last_proj[player]);
     if(!had_prev)return VK_NULL_HANDLE;
     VkImageView result=vector_mb(cb,w,h,VK_NULL_HANDLE,color->image,input,s,true);
     static bool logged[2];

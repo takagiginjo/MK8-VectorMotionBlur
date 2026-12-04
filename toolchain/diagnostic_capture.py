@@ -100,6 +100,8 @@ def prepare(runtime):
 static NvnTexture *mb_split_color, *mb_split_depth;
 static float mb_split_view[12], mb_split_proj[16];
 static uint64_t mb_split_camera_frame = ~0ull;
+static uint64_t mb_split_composition_frame = ~0ull;
+bool mk8_mb_split_frame(void) { return mb_split_composition_frame==renderer_present_count(); }
 static void mk8_mb_split_camera(const float *u) {
     if(!st.rt.depth || !st.rt.ncolor || !st.rt.color[0] || !st.ds[0])return;
     NvnTexture *t=st.rt.color[0];
@@ -123,6 +125,7 @@ static void mk8_mb_split_before_draw(Prog *pr) {
        dst->width!=src->width*2 || dst->height!=src->height ||
        st.viewport[0][2]!=src->width || st.viewport[0][3]!=src->height)return;
     unsigned player=st.viewport[0][0]>src->width/2?1:0;
+    mb_split_composition_frame=renderer_present_count();
     TexBackend *b=src->backend,*d=mb_split_depth->backend;
     if(!b->image || !d->image || b->samples!=1 || b->layers!=1 || b->levels!=1 ||
        d->width!=b->width || d->height!=b->height)return;
