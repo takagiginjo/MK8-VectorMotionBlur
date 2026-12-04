@@ -829,7 +829,7 @@ static VkImage make_image(VkFormat format, uint32_t w, uint32_t h, VkImageUsageF
     return image;
 }
 
-static void destroy_feature_images(void) {
+static void destroy_feature_images(Dlss &dlss = ::dlss) {
     if (dlss.handle && dlss.release) dlss.release(dlss.handle);
     dlss.handle = NULL;
     if (dlss.mb_view) vkDestroyImageView(g_vk.dev, dlss.mb_view, NULL);
@@ -1243,7 +1243,7 @@ static bool invert4(const float m[16], float out[16]) {
     return true;
 }
 
-static bool create_mv_resources(void) {
+static bool create_mv_resources(Dlss &dlss = ::dlss) {
     if (dlss.mv_pipeline) return true;
     VkDescriptorSetLayoutBinding bindings[3] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
@@ -1295,7 +1295,7 @@ static bool create_mv_resources(void) {
     return true;
 }
 
-static bool run_mv(VkCommandBuffer cb, TexBackend *depth, uint32_t rw, uint32_t rh) {
+static bool run_mv(VkCommandBuffer cb, TexBackend *depth, uint32_t rw, uint32_t rh, Dlss &dlss = ::dlss) {
     if (!g_fsr_vp_valid || !depth || !depth->image || !dlss.mv_pipeline ||
         !dlss.depth_view)
         return false;
@@ -1346,7 +1346,7 @@ static bool run_mv(VkCommandBuffer cb, TexBackend *depth, uint32_t rw, uint32_t 
     return true;
 }
 
-static bool ensure_motion(VkCommandBuffer cb, uint32_t w, uint32_t h) {
+static bool ensure_motion(VkCommandBuffer cb, uint32_t w, uint32_t h, Dlss &dlss = ::dlss) {
     if (!dlss.motion || dlss.motion_view == VK_NULL_HANDLE) {
         dlss.motion = make_image(VK_FORMAT_R16G16_SFLOAT, w, h,
                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -1358,7 +1358,7 @@ static bool ensure_motion(VkCommandBuffer cb, uint32_t w, uint32_t h) {
         dlss.motion_primed = false;
     }
     if (!dlss.motion || !dlss.motion_view) return false;
-    if (!create_mv_resources()) return false;
+    if (!create_mv_resources(dlss)) return false;
     if (!dlss.motion_primed) {
         barrier(cb, dlss.motion, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -1507,12 +1507,12 @@ static MbLive mb_live_controls(void) {
     if(s.shutter<0)s.shutter=0; if(s.shutter>200)s.shutter=200;
     return s;
 }
-static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkImageView hud_mask, VkImage input_image, VkImageView input_view) {
+static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkImageView hud_mask, VkImage input_image, VkImageView input_view, Dlss &dlss = ::dlss, bool pre_hud = false) {
     MbLive live=mb_live_controls();
     static bool trace_version = false;
     if (!trace_version) { fprintf(stderr, "[vector-mb] HUD trace build: create vector-mb-capture.txt in game data cwd during a race\n"); trace_version = true; }
     const bool legacy = getenv("MK8_MB_LEGACY") != NULL;
-    if (!legacy && !hud_mask) return input_view;
+    if (!pre_hud && !legacy && !hud_mask) return input_view;
     if (dlss.mb_failed || mk8_dlss_fg_enabled()) {
         static bool warned=false; if(!warned){fprintf(stderr,"[vector-mb] bypass: %s\n",dlss.mb_failed?"pipeline failed":"frame generation active");warned=true;}
         return input_view;
@@ -1547,6 +1547,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "ivec2 cell(vec2 uv,ivec2 sz) {return clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1);}\n"
         "float dep(ivec2 q,ivec2 sz) {return max(1e-5,1.0-texelFetch(depthTex,clamp(q,ivec2(0),sz-1),0).r);}\n"
         "float hud(vec2 uv){\n"
+        " if(u.settings.y< -0.5) return 0.0;\n"
         " if(u.settings.y>0.5) return smoothstep(0.01,0.15,texture(hudMask,uv).r);\n"
         " float left=1.0-smoothstep(0.18,0.23,uv.x);\n"
         " float right=smoothstep(0.73,0.80,uv.x);\n"
@@ -1627,7 +1628,18 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " protect=max(protect,1.0-smoothstep(0.5,2.0,extent));\n"
         " imageStore(outTex,p,vec4(mix(blurred,base.rgb,protect),base.a));\n"
         "}\n";
-        VkShaderModule module=fsr_vk_compile_glsl(source,VK_SHADER_STAGE_COMPUTE_BIT,"vector_mb");
+        const char *shader_source=source;
+        char hdr_source[16384];
+        if(pre_hud){
+            const char *fmt=strstr(source,"rgba8");
+            if(!fmt || strlen(source)+4>=sizeof hdr_source)return input_view;
+            size_t prefix=(size_t)(fmt-source);
+            memcpy(hdr_source,source,prefix);
+            strcpy(hdr_source+prefix,"rgba16f");
+            strcat(hdr_source,fmt+5);
+            shader_source=hdr_source;
+        }
+        VkShaderModule module=fsr_vk_compile_glsl(shader_source,VK_SHADER_STAGE_COMPUTE_BIT,"vector_mb");
         if (!module) {dlss.mb_failed=true;return input_view;}
         VkComputePipelineCreateInfo ci={VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1638,12 +1650,13 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         if(result!=VK_SUCCESS){dlss.mb_failed=true;return input_view;}
     }
     if (!dlss.mb_output) {
-        dlss.mb_output=make_image(VK_FORMAT_R8G8B8A8_UNORM,ow,oh,VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT,&dlss.mb_mem);
-        if(dlss.mb_output)dlss.mb_view=image_view_of(dlss.mb_output,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_ASPECT_COLOR_BIT);
+        VkFormat mb_format=pre_hud?VK_FORMAT_R16G16B16A16_SFLOAT:VK_FORMAT_R8G8B8A8_UNORM;
+        dlss.mb_output=make_image(mb_format,ow,oh,VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_IMAGE_ASPECT_COLOR_BIT,&dlss.mb_mem);
+        if(dlss.mb_output)dlss.mb_view=image_view_of(dlss.mb_output,mb_format,VK_IMAGE_ASPECT_COLOR_BIT);
     }
     if(!dlss.mb_view){dlss.mb_failed=true;return input_view;}
     VkSpan span=fsr_vk_uniform(32);
-    float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=(!legacy && hud_mask)?1.f:0.f;u[2]=0.f;u[3]=0.f;
+    float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=pre_hud?-1.f:(!legacy && hud_mask)?1.f:0.f;u[2]=0.f;u[3]=0.f;
     u[2]=(float)live.debug;u[3]=(float)live.flip;u[4]=live.kart/100.f;u[5]=live.gain/100.f;u[6]=u[7]=0.f;
     VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
     if(!set)return input_view;
@@ -1673,12 +1686,42 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.11 split-screen probe HUD-aware active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.12 dual-camera experimental active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
 extern "C" void mk8_mb_trace_event(const char *, const void *, const void *, unsigned, unsigned);
 // Native-size blur fallback: no NGX feature or upscaling dispatch is required.
+extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBackend *depth,
+                                   VkImageView input, unsigned player, uint64_t frame) {
+    static Dlss states[2];
+    static uint64_t last_frame[2]={~0ull,~0ull};
+    if(player>1 || !cb || !color || !depth || !color->image || !depth->image || !input ||
+       !g_fsr_vp_valid || mk8_dlss_fg_enabled() || getenv("MK8_FSR_FG"))return VK_NULL_HANDLE;
+    Dlss &s=states[player];
+    uint32_t w=color->width,h=color->height;
+    if(!w || !h || depth->width!=w || depth->height!=h || last_frame[player]==frame)return VK_NULL_HANDLE;
+    if(s.rw!=w || s.rh!=h){
+        if(s.last_use>fsr_vk_completed_seq())return VK_NULL_HANDLE;
+        destroy_feature_images(s);s.rw=s.ow=w;s.rh=s.oh=h;
+    }
+    if(last_frame[player]+1!=frame)s.have_prev=false;
+    VkImageAspectFlags aspect=(depth->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_COLOR_BIT;
+    if(!ensure_motion(cb,w,h,s) ||
+       !ensure_cached_view(&s.depth_view,&s.depth_view_image,&s.depth_view_format,
+                          &s.depth_view_w,&s.depth_view_h,depth->image,depth->format,aspect,w,h))return VK_NULL_HANDLE;
+    s.last_use=fsr_vk_pending_seq();
+    ScopedSampledImage sampled_depth(cb,depth->image,aspect);
+    bool had_prev=s.have_prev;
+    if(!run_mv(cb,depth,w,h,s)){s.have_prev=false;return VK_NULL_HANDLE;}
+    last_frame[player]=frame;
+    if(!had_prev)return VK_NULL_HANDLE;
+    VkImageView result=vector_mb(cb,w,h,VK_NULL_HANDLE,color->image,input,s,true);
+    static bool logged[2];
+    if(result!=input&&!logged[player]){fprintf(stderr,"[vector-mb] split player %u active %ux%u\n",player+1,w,h);logged[player]=true;}
+    return result==input?VK_NULL_HANDLE:result;
+}
+
 extern "C" VkImageView mk8_mb_native(VkCommandBuffer cb, TexBackend *color, TexBackend *depth, VkImageView input) {
     if (!cb || !color || !color->image || !depth || !depth->image || !input ||
         !g_fsr_vp_valid || mk8_dlss_fg_enabled() || getenv("MK8_FSR_FG")) return VK_NULL_HANDLE;

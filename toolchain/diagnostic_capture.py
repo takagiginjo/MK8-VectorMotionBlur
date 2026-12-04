@@ -95,6 +95,60 @@ def prepare(runtime):
                 fputc(10,mb_trace_out);
             }
             memcpy(g_fsr_view, u, sizeof g_fsr_view);''')
+    # Split-screen camera capture and pre-composition dispatch.
+    split_helpers = r'''
+static NvnTexture *mb_split_color, *mb_split_depth;
+static float mb_split_view[12], mb_split_proj[16];
+static uint64_t mb_split_camera_frame = ~0ull;
+static void mk8_mb_split_camera(const float *u) {
+    if(!st.rt.depth || !st.rt.ncolor || !st.rt.color[0] || !st.ds[0])return;
+    NvnTexture *t=st.rt.color[0];
+    if(t->width<320 || t->height<360 || t->width*9!=t->height*8)return;
+    if(st.viewport[0][2]!=t->width || st.viewport[0][3]!=t->height)return;
+    mb_split_color=t;mb_split_depth=st.rt.depth;
+    memcpy(mb_split_view,u,sizeof mb_split_view);
+    memcpy(mb_split_proj,u+28,sizeof mb_split_proj);
+    mb_split_camera_frame=renderer_present_count();
+}
+static void mk8_mb_split_before_draw(Prog *pr) {
+    if(g_cur_fs_hash!=0xdd475c2c10ddf381ull || st.rt.depth || !pr->fi ||
+       !st.rt.ncolor || !st.rt.color[0] || mb_split_camera_frame!=renderer_present_count())return;
+    NvnTexture *dst=st.rt.color[0];
+    NvnTexture *src=NULL;
+    for(int i=0;i<pr->fi->ntex;i++){
+        NvnTexture *t=shader_texture_object(1,&pr->fi->tex[i]);
+        if(t==mb_split_color){src=t;break;}
+    }
+    if(!src || !mb_split_depth || !src->backend || !mb_split_depth->backend ||
+       dst->width!=src->width*2 || dst->height!=src->height ||
+       st.viewport[0][2]!=src->width || st.viewport[0][3]!=src->height)return;
+    unsigned player=st.viewport[0][0]>src->width/2?1:0;
+    TexBackend *b=src->backend,*d=mb_split_depth->backend;
+    if(!b->image || !d->image || b->samples!=1 || b->layers!=1 || b->levels!=1 ||
+       d->width!=b->width || d->height!=b->height)return;
+    vk_end_pass();
+    VkCommandBuffer cmd=vk_cmd();
+    float save_view[12],save_proj[16];int save_valid=g_fsr_vp_valid;
+    memcpy(save_view,g_fsr_view,sizeof save_view);memcpy(save_proj,g_fsr_proj,sizeof save_proj);
+    memcpy(g_fsr_view,mb_split_view,sizeof mb_split_view);memcpy(g_fsr_proj,mb_split_proj,sizeof mb_split_proj);
+    g_fsr_vp_valid=1;
+    extern VkImageView mk8_mb_split(VkCommandBuffer,TexBackend *,TexBackend *,VkImageView,unsigned,uint64_t);
+    VkImageView result=mk8_mb_split(cmd,b,d,mb_hud_view(b),player,renderer_present_count());
+    memcpy(g_fsr_view,save_view,sizeof save_view);memcpy(g_fsr_proj,save_proj,sizeof save_proj);g_fsr_vp_valid=save_valid;
+    if(result){
+        float pc[8]={(float)b->width,(float)b->height};
+        post_pass(cmd,"mb_clean.frag",&result,1,b,pc,false);
+        vk_full_barrier(cmd);
+        mk8_mb_trace_event(player?"SPLIT_P2":"SPLIT_P1",b,d,b->width,b->height);
+    }
+    ss_forget();st.rt_dirty=true;
+}
+'''
+    mb_replace('static void draw_(CmdRec *r, bool indexed) {', split_helpers + '\nstatic void draw_(CmdRec *r, bool indexed) {')
+    mb_replace('            memcpy(g_fsr_view, u, sizeof g_fsr_view);',
+               '            mk8_mb_split_camera(u);\n            memcpy(g_fsr_view, u, sizeof g_fsr_view);')
+    mb_replace('    mk8_mb_hud_before_draw(pr);',
+               '    mk8_mb_split_before_draw(pr);\n    mk8_mb_hud_before_draw(pr);')
     # Only enter the extra path when this very image has a same-frame HUD mask.
     mb_replace('if (!smaa && !fsr && !mk8_temporal_requested()) {',
                'if (!smaa && !fsr && !mk8_temporal_requested() && !mk8_mb_hud_mask(b)) {')
