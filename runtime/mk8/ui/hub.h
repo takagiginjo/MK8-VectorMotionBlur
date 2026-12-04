@@ -329,7 +329,7 @@ static void mk8_hub_draw(float scale) {
                     g_want_fullscreen_apply=true;
             }
             ImGui::TextWrapped("%s",tr("Open Video, Audio or Controls for more settings.", "Vídeo, áudio e controle preservam os ajustes completos do menu atual.", "Abre Vídeo, Audio o Controles para ver más ajustes."));
-        } else if (settings_page == MENU_VIDEO) tab_display();
+        } else if (settings_page == MENU_VIDEO) { mk8_mb_video_controls(); tab_display(); }
         else if (settings_page == MENU_AUDIO) tab_audio();
         else if (settings_page == MENU_CONTROLS) tab_about();
         else if (settings_page == MENU_MODS) tab_mods();
