@@ -46,7 +46,14 @@ enum { MK8_MENU_TOGGLE, MK8_MENU_CHOICE, MK8_MENU_NUMBER, MK8_MENU_INFO, MK8_MEN
     S(RUMBLE_INTENSITY, CONTROLS, "Rumble intensity", NUMBER, "0% turns rumble off for all players.") \
     S(STICK_DEADZONE, CONTROLS, "Stick dead zone", NUMBER, "Ignore small analog stick movements.") \
     S(DEVICE, CONTROLS, "Mapping device", CHOICE, "Choose bindings to edit.") \
-    S(RESET, CONTROLS, "Reset these bindings", ACTION, "Restore this device's defaults.")
+    S(RESET, CONTROLS, "Reset these bindings", ACTION, "Restore this device's defaults.") \
+    S(MB_SHUTTER, VIDEO, "Motion blur - Shutter speed", NUMBER, "0% disables Vector Motion Blur.") \
+    S(MB_KART, VIDEO, "Motion blur - Kart protection", NUMBER, "Experimental foreground protection.") \
+    S(MB_GAIN, VIDEO, "Motion blur - Velocity gain", NUMBER, "Scale camera motion vectors.") \
+    S(MB_DIRECTION, VIDEO, "Motion blur - Direction", CHOICE, "Choose shutter sampling direction.") \
+    S(MB_REPROJECTION, VIDEO, "Motion blur - Reprojection", CHOICE, "Split-screen coordinate convention.") \
+    S(MB_DEBUG, VIDEO, "Motion blur - Debug view", CHOICE, "Inspect motion or protection masks.") \
+    S(MB_FLIP, VIDEO, "Motion blur - Flip Y", CHOICE, "Reverse vertical blur velocity.")
 
 #define MK8_FIELD_ID(id, ...) MK8_MENU_##id,
 enum Mk8MenuField { MK8_MENU_FIELDS(MK8_FIELD_ID,MK8_FIELD_ID,MK8_FIELD_ID) MK8_MENU_FIELD_COUNT };

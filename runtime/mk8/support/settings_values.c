@@ -17,6 +17,28 @@ enum { VOLUME=MK8_MENU_VOLUME, CAMERA_DISTANCE=MK8_MENU_CAMERA_DISTANCE, RUMBLE=
        SHADERS=MK8_MENU_SHADERS, DEVICE=MK8_MENU_DEVICE, RESET=MK8_MENU_RESET,
        BINDING=MK8_MENU_FIELD_COUNT, MAX_ROWS=BINDING+BIND_KEY_COUNT };
 static int mapping_device;
+// The runtime reads this same file live; no settings ABI or launcher changes.
+static const int mb_min[]={0,0,50,0,0,0,0};
+static const int mb_max[]={200,100,300,2,3,3,1};
+static const int mb_step[]={5,5,10,1,1,1,1};
+static bool mb_field(int id){return id>=MK8_MENU_MB_SHUTTER && id<=MK8_MENU_MB_FLIP;}
+static void mb_read(int *v){
+    int def[]={50,100,150,1,1,0,0}; memcpy(v,def,sizeof def);
+    FILE *f=fopen("vector-mb-live.txt","r");
+    if(!f)return;
+    float sh,ka,ga;int de,fl,di=1,re=1;
+    int n=fscanf(f,"%f %d %d %f %f %d %d",&sh,&de,&fl,&ka,&ga,&di,&re);
+    fclose(f);
+    if(n<5 || !isfinite(sh)||!isfinite(ka)||!isfinite(ga) ||
+       sh<0||sh>200||ka<0||ka>100||ga<50||ga>300)return;
+    int a[]={(int)sh,(int)ka,(int)ga,di,re,de,fl};
+    for(int i=0;i<7;i++)if(a[i]>=mb_min[i]&&a[i]<=mb_max[i])v[i]=a[i];
+}
+static bool mb_write(const int *v){
+    FILE *f=fopen("vector-mb-live.txt","w");if(!f)return false;
+    int n=fprintf(f,"%d %d %d %d %d %d %d\n",v[0],v[5],v[6],v[1],v[2],v[3],v[4]);
+    int closed=fclose(f);return n>0 && closed==0;
+}
 typedef struct { int operation,id,value; } Request;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 enum { REQUEST_LIMIT=32 };
@@ -94,7 +116,7 @@ bool mk8_settings_values_main_menu(void) { return main_menu; }
 bool mk8_settings_values_request(int operation,int id,int value) {
     if(operation<SETTINGS_STEP || operation>SETTINGS_RESTART ||
        ((operation==SETTINGS_STEP || operation==SETTINGS_SET || operation==SETTINGS_ACTIVATE) && (id<0 || id>=BINDING+2*BIND_KEY_COUNT))) return false;
-    if(operation==SETTINGS_SET && !(id==VOLUME && mk8_settings_volume_valid(value)) &&
+    if(operation==SETTINGS_SET && !(mb_field(id) && id<=MK8_MENU_MB_GAIN && value>=mb_min[id-MK8_MENU_MB_SHUTTER] && value<=mb_max[id-MK8_MENU_MB_SHUTTER]) && !(id==VOLUME && mk8_settings_volume_valid(value)) &&
        !(id==RUMBLE && value>=0 && value<=MK8_RUMBLE_MAX) &&
        !(id==MK8_MENU_STICK_DEADZONE && value>=0 && value<=MK8_STICK_DEADZONE_MAX) &&
        !(id==CAMERA_DISTANCE && value>=MK8_CAMERA_DISTANCE_MIN && value<=MK8_CAMERA_DISTANCE_MAX)) return false;
@@ -134,6 +156,13 @@ static void apply(Request r) {
     if(r.id>=BINDING) {
         int dev=(r.id-BINDING)/BIND_KEY_COUNT, slot=(r.id-BINDING)%BIND_KEY_COUNT;
         if(r.operation==SETTINGS_ACTIVATE && slot<(dev==BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT)) bind_capture_begin(dev,slot);
+        return;
+    }
+    if(mb_field(r.id)) {
+        int v[7];mb_read(v);int i=r.id-MK8_MENU_MB_SHUTTER;
+        int next=r.operation==SETTINGS_SET?r.value:v[i]+r.value*mb_step[i];
+        v[i]=next<mb_min[i]?mb_min[i]:next>mb_max[i]?mb_max[i]:next;
+        if(!mb_write(v))menu_notice("Could not save motion blur controls",4.0);
         return;
     }
     if(r.id==RESET) { if(r.operation==SETTINGS_ACTIVATE) { bind_reset(mapping_device); dirty=true; } return; }
@@ -228,6 +257,7 @@ void mk8_settings_values_sync(void) {
         SDL_free(ids);
         refresh_device=now+1000;
     }
+    int mb[7];mb_read(mb);
     for(int i=0;i<BINDING+binding_count;i++) {
         const Mk8MenuOption *o=mk8_menu_option(i);
         int group=o ? o->group : MK8_MENU_CONTROLS;
@@ -250,7 +280,17 @@ void mk8_settings_values_sync(void) {
             snprintf(v->label,sizeof v->label,"%s",mk8_menu_label(lang,mk8_theme_title));
             snprintf(v->help,sizeof v->help,"%s",mk8_menu_label(lang,mk8_theme_help));
         }
-        if(v->id==SHADERS) {
+        if(mb_field(v->id)) {
+            int j=v->id-MK8_MENU_MB_SHUTTER;
+            v->current=mb[j];v->minimum=mb_min[j];v->maximum=mb_max[j];
+            if(j<3){v->kind=SETTING_NUMBER;snprintf(v->value,sizeof v->value,"%d%%",mb[j]);}
+            else {
+                static const char *const direction[]={"Centered","Outward","Inward"};
+                static const char *const reproj[]={"Original","Flip Y","Depth 0-1","Depth 0-1 + flip Y"};
+                static const char *const debug[]={"Off","Velocity","HUD mask","Kart mask"};
+                snprintf(v->value,sizeof v->value,"%s",j==3?direction[mb[j]]:j==4?reproj[mb[j]]:j==5?debug[mb[j]]:mb[j]?"On":"Off");
+            }
+        } else if(v->id==SHADERS) {
             AheadStatus a=shader_ahead_status(); v->kind=SETTING_INFO; v->enabled=false;
             snprintf(v->value,sizeof v->value,a.state==2 ? "Prepared" : a.state==1 ? "Preparing (%d)" : "Starts with the game",a.items);
         } else if(v->id==MK8_MENU_UPSCALER) {
