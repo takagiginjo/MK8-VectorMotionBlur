@@ -73,7 +73,7 @@ def prepare(runtime):
             raise ValueError(f'Standalone MB boundary changed: {old!r}')
         source = source.replace(old, new, 1)
     # Always reserve the storage descriptors required by the two compute passes.
-    source, n = re.subn(r'\bbool\s+fsr_mv_pool\s*=\s*[^;]+;', 'bool fsr_mv_pool = true;', source)
+    source, n = re.subn(r'(?ms)\bbool\s+fsr_mv_pool\s*=.*?;(?=\s*\n\s*if\s*\(fsr_mv_pool\))', 'bool fsr_mv_pool = true;', source)
     if n != 1:
         raise ValueError('Standalone MB descriptor pool boundary changed')
     # Match by the structural tail, not by the exact provider expression.
