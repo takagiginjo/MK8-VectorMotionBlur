@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'runtime/mk8/graphics/**'
+      - 'runtime/mk8/support/**'
+      - 'runtime/mk8/ui/**'
+      - 'toolchain/settings_layout.py'
+      - 'toolchain/settings_menu.py'
       - 'toolchain/host.py'
       - 'toolchain/diagnostic_capture.py'
       - '.github/workflows/vector-mb.yml'
