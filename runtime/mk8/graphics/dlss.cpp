@@ -751,6 +751,7 @@ typedef struct Dlss {
     uint64_t last_use;
     bool have_prev;
     float prev_vp[16];
+    int mb_reprojection;
 } Dlss;
 
 static Dlss dlss;
@@ -1261,7 +1262,7 @@ static bool create_mv_resources(Dlss &dlss = ::dlss) {
     static const char *source =
         "#version 450\n"
         "layout(local_size_x = 16, local_size_y = 16) in;\n"
-        "layout(set = 0, binding = 0) uniform U { mat4 invVP; mat4 prevVP; vec2 size; } u;\n"
+        "layout(set = 0, binding = 0) uniform U { mat4 invVP; mat4 prevVP; vec2 size; vec2 convention; } u;\n"
         "layout(set = 0, binding = 1) uniform sampler2D depthTex;\n"
         "layout(set = 0, binding = 2, rg16f) uniform image2D mvOut;\n"
         "void main() {\n"
@@ -1270,12 +1271,15 @@ static bool create_mv_resources(Dlss &dlss = ::dlss) {
         "  vec2 uv = (vec2(p) + 0.5) / u.size;\n"
         "  float d = texture(depthTex, uv).r;\n"
         "  if (d >= 0.9999) { imageStore(mvOut, p, vec4(0.0)); return; }\n"
-        "  vec4 w = u.invVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);\n"
+        "  vec2 ndc=uv*2.0-1.0;\n"
+        "  if(u.convention.x>0.5)ndc.y=-ndc.y;\n"
+        "  vec4 w = u.invVP * vec4(ndc, u.convention.y>0.5?d:d*2.0-1.0, 1.0);\n"
         "  if (abs(w.w) < 1e-9) { imageStore(mvOut, p, vec4(0.0)); return; }\n"
         "  w /= w.w;\n"
         "  vec4 pc = u.prevVP * w;\n"
         "  if (pc.w <= 0.0) { imageStore(mvOut, p, vec4(0.0)); return; }\n"
         "  vec2 puv = pc.xy / pc.w * 0.5 + 0.5;\n"
+        "  if(u.convention.x>0.5)puv.y=1.0-puv.y;\n"
         "  imageStore(mvOut, p, vec4((puv - uv) * u.size, 0.0, 0.0));\n"
         "}\n";
     VkShaderModule module = fsr_vk_compile_glsl(source, VK_SHADER_STAGE_COMPUTE_BIT, "dlss_mv");
@@ -1317,6 +1321,8 @@ static bool run_mv(VkCommandBuffer cb, TexBackend *depth, uint32_t rw, uint32_t 
         }
     uniform[32] = (float)rw;
     uniform[33] = (float)rh;
+    uniform[34] = (float)(dlss.mb_reprojection & 1);
+    uniform[35] = (float)((dlss.mb_reprojection >> 1) & 1);
     barrier(cb, dlss.motion, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1479,9 +1485,9 @@ extern "C" VkImageView mk8_mb_hud_mask(const void *color);
 extern "C" bool mk8_mb_split_frame(void);
 // Experimental Vector Motion Blur: separate output, original DLSS image untouched.
 // Live overrides in the runtime data root. Complete numeric record only; retain last valid values.
-struct MbLive { float shutter, kart, gain; int debug, flip; };
+struct MbLive { float shutter, kart, gain; int debug, flip, direction, reprojection; };
 static MbLive mb_live_controls(void) {
-    static MbLive s={50.f,100.f,150.f,0,0};
+    static MbLive s={50.f,100.f,150.f,0,0,1,1};
     static bool initialized=false;
     static unsigned tick=0;
     if(!initialized){
@@ -1493,14 +1499,14 @@ static MbLive mb_live_controls(void) {
     if((tick++%15)==0){
         FILE *f=fopen("vector-mb-live.txt","r");
         if(f){
-            MbLive n={}; char extra;
-            int count=fscanf(f,"%f %d %d %f %f %c",&n.shutter,&n.debug,&n.flip,&n.kart,&n.gain,&extra);
+            MbLive n={}; n.direction=1;n.reprojection=1; char extra;
+            int count=fscanf(f,"%f %d %d %f %f %d %d %c",&n.shutter,&n.debug,&n.flip,&n.kart,&n.gain,&n.direction,&n.reprojection,&extra);
             fclose(f);
-            if(count==5 && isfinite(n.shutter) && isfinite(n.kart) && isfinite(n.gain) &&
+            if(count>=5 && count<=7 && n.direction>=0 && n.direction<=2 && n.reprojection>=0 && n.reprojection<=3 && isfinite(n.shutter) && isfinite(n.kart) && isfinite(n.gain) &&
                n.shutter>=0 && n.shutter<=200 && n.debug>=0 && n.debug<=3 && n.flip>=0 && n.flip<=1 &&
                n.kart>=0 && n.kart<=100 && n.gain>=50 && n.gain<=300){
-                if(s.shutter!=n.shutter || s.debug!=n.debug || s.flip!=n.flip || s.kart!=n.kart || s.gain!=n.gain)
-                    fprintf(stderr,"[vector-mb] live shutter=%.0f debug=%d flip=%d kart=%.0f gain=%.0f\n",n.shutter,n.debug,n.flip,n.kart,n.gain);
+                if(s.shutter!=n.shutter || s.debug!=n.debug || s.flip!=n.flip || s.kart!=n.kart || s.gain!=n.gain || s.direction!=n.direction || s.reprojection!=n.reprojection)
+                    fprintf(stderr,"[vector-mb] live shutter=%.0f debug=%d flip=%d kart=%.0f gain=%.0f direction=%d reprojection=%d\n",n.shutter,n.debug,n.flip,n.kart,n.gain,n.direction,n.reprojection);
                 s=n;
             }
         }
@@ -1616,14 +1622,15 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " if(extent<0.5||protect>0.995){imageStore(outTex,p,base);return;}\n"
         " vec3 sum=vec3(0.0);float total=0.0;\n"
         " for(int i=0;i<32;i++){\n"
-        "   float t=(float(i)+0.5)/32.0-0.5;\n"
+        "   float f=(float(i)+0.5)/32.0;\n"
+        "   float t=u.tuning.z<0.5?f-0.5:(u.tuning.z<1.5?-f:f);\n"
         "   vec2 q=uv+v*t;\n"
         "   if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(1))))continue;\n"
         "   ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
         "   float w=1.0-smoothstep(0.045,0.22,abs(d-z)/max(max(z,d),1e-5));\n"
         "   w*=1.0-smoothstep(0.035,0.12,max(d-z,0.0)/max(max(z,d),1e-5));\n"
         "   w*=1.0-max(hud(q),kartMask(q,rs));\n"
-        "   w*=0.7+0.3*cos(6.2831853*t);\n"
+        "   w*=u.tuning.z<0.5?0.7+0.3*cos(6.2831853*t):1.0-0.65*f;\n"
         "   if(w>0.0){sum+=texture(colorTex,q).rgb*w;total+=w;}\n"
         " }\n"
         " vec3 blurred=total>1e-4?sum/total:base.rgb;\n"
@@ -1661,7 +1668,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     if(!dlss.mb_view){dlss.mb_failed=true;return input_view;}
     VkSpan span=fsr_vk_uniform(32);
     float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=pre_hud?-1.f:(!legacy && hud_mask)?1.f:0.f;u[2]=0.f;u[3]=0.f;
-    u[2]=(float)live.debug;u[3]=(float)live.flip;u[4]=live.kart/100.f;u[5]=live.gain/100.f;u[6]=u[7]=0.f;
+    u[2]=(float)live.debug;u[3]=(float)live.flip;u[4]=live.kart/100.f;u[5]=live.gain/100.f;u[6]=(float)live.direction;u[7]=0.f;
     VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
     if(!set)return input_view;
     barrier(cb,input_image,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
@@ -1690,7 +1697,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.13 dual-camera refined active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.14 directional shutter / reprojection experiment active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
@@ -1711,6 +1718,8 @@ extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBa
         destroy_feature_images(s);s.rw=s.ow=w;s.rh=s.oh=h;
     }
     if(last_frame[player]+1!=frame)s.have_prev=false;
+    MbLive live=mb_live_controls();
+    s.mb_reprojection=live.reprojection;
     if(s.have_prev){
         float similarity=0.f,projection_delta=0.f;
         for(int r=0;r<3;r++)for(int k=0;k<3;k++)similarity+=last_view[player][r*4+k]*g_fsr_view[r*4+k];
