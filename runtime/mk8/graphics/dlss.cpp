@@ -1588,7 +1588,14 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   int off=max(2,int(radius.x*float(rs.x)*0.9));\n"
         "   float side=max(dep(c-ivec2(off,0),rs),dep(c+ivec2(off,0),rs));\n"
         "   float local=smoothstep(0.045,0.16,(z-side)/max(z,1e-5));\n"
-        "   return inside*match*max(foreground,local)*u.tuning.x;\n"
+        "   // Lower chassis/wheels: allow the lower contour to follow mesh bounds,\n"
+        "   // but only where depth still separates it from the surrounding road.\n"
+        "   float lower=smoothstep(center.y-0.02,center.y+radius.y*0.65,uv.y);\n"
+        "   float nearSurface=max(foreground,local);\n"
+        "   float lowerContrast=smoothstep(0.012,0.065,contrast);\n"
+        "   float lowerLocal=smoothstep(0.030,0.12,(z-side)/max(z,1e-5));\n"
+        "   nearSurface=max(nearSurface,lower*max(lowerContrast,lowerLocal));\n"
+        "   return inside*match*nearSurface*u.tuning.x;\n"
         " }\n"
         " if(region<0.001)return 0.0;\n"
         " int dx=max(2,int(float(rs.x)*0.15));\n"
@@ -1645,6 +1652,15 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " vec2 px=1.0/vec2(sz);\n"
         " kart=max(kart,max(max(kartMask(uv+vec2(px.x,0),rs),kartMask(uv-vec2(px.x,0),rs)),max(kartMask(uv+vec2(0,px.y),rs),kartMask(uv-vec2(0,px.y),rs))));\n"
         " if(u.settings.y< -0.5){vec2 d=px*2.0;float rim=max(max(kartMask(uv+vec2(d.x,0),rs),kartMask(uv-vec2(d.x,0),rs)),max(kartMask(uv+vec2(0,d.y),rs),kartMask(uv-vec2(0,d.y),rs)));kart=max(kart,rim*0.70);}\n"
+        " // Only extend the lower silhouette into pixels of similar depth, not the road.\n"
+        " if(u.settings.y< -0.5 && u.geometry.w>0.5 && uv.y>(u.bounds.y+u.bounds.w)*0.5){\n"
+        "   for(int j=0;j<4;j++){\n"
+        "     vec2 offset=j==0?vec2(3.0,0):j==1?vec2(-3.0,0):j==2?vec2(0,3.0):vec2(0,-3.0);\n"
+        "     vec2 q=uv+offset*px;float nd=dep(cell(q,rs),rs);\n"
+        "     float same=1.0-smoothstep(0.015,0.055,abs(nd-z)/max(max(nd,z),1e-5));\n"
+        "     kart=max(kart,0.92*same*kartMask(q,rs));\n"
+        "   }\n"
+        " }\n"
         " protect=max(protect,kart);\n"
         " if(u.settings.z>2.5){imageStore(outTex,p,vec4(vec3(kart),1.0));return;}\n"
         " v*=1.0-protect;\n"
@@ -1740,7 +1756,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.18 geometry-guided silhouette refinement active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.19 depth-consistent lower silhouette refinement active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
