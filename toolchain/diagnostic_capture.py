@@ -100,6 +100,33 @@ def prepare(runtime):
 static NvnTexture *mb_split_color, *mb_split_depth;
 static float mb_split_view[12], mb_split_proj[16];
 static uint64_t mb_split_camera_frame = ~0ull;
+static float mb_kart_bounds[4], mb_kart_near, mb_kart_far;
+static unsigned mb_kart_count;
+static uint64_t mb_kart_frame=~0ull;
+static void mb_kart_reset(void){mb_kart_count=0;mb_kart_near=1e9f;mb_kart_far=0;
+    mb_kart_bounds[0]=mb_kart_bounds[1]=1.f;mb_kart_bounds[2]=mb_kart_bounds[3]=0.f;}
+static void mk8_mb_kart_draw(Prog *pr) {
+    if(!st.rt.depth || !st.ds[0] || !st.rt.ncolor || st.rt.color[0]!=mb_split_color ||
+       st.rt.depth!=mb_split_depth || mb_split_camera_frame!=renderer_present_count() || !pr->vi)return;
+    if(mb_kart_frame!=renderer_present_count()){mb_kart_reset();mb_kart_frame=renderer_present_count();}
+    Range u=st.ubuf[0][1];if(!u.addr || u.size!=256 || !(pr->vi->cbuf_mask & (1ull<<4)))return;
+    uint64_t vs=st.program->stages[0].code_addr;
+    if(!vs)return;
+    uint64_t vh=hmix(1469598103934665603ull,(const void *)(uintptr_t)(vs+0x30),0x200);
+    if(vh!=0x9939ecf2261d5490ull && vh!=0x733143f42b5f56ebull && vh!=0xfb0e6d665e2d1a0aull &&
+       vh!=0xa16a1792f5de492bull && vh!=0x11530048361526f4ull && vh!=0xc9140b1dd365054full &&
+       vh!=0xfb549335d5c7c37eull && vh!=0x857699ddc625a531ull)return;
+    float m[12];memcpy(m,(const void *)(uintptr_t)u.addr,sizeof m);
+    float v[3];for(int i=0;i<3;i++)v[i]=mb_split_view[i*4]*m[3]+mb_split_view[i*4+1]*m[7]+mb_split_view[i*4+2]*m[11]+mb_split_view[i*4+3];
+    float z=-v[2];if(!(z>24.f && z<90.f))return;
+    float x=0.5f+0.5f*mb_split_proj[0]*v[0]/z;
+    float y=0.5f-0.5f*mb_split_proj[5]*v[1]/z;
+    if(!(x>0.20f && x<0.80f && y>0.30f && y<0.92f))return;
+    if(x<mb_kart_bounds[0])mb_kart_bounds[0]=x;if(y<mb_kart_bounds[1])mb_kart_bounds[1]=y;
+    if(x>mb_kart_bounds[2])mb_kart_bounds[2]=x;if(y>mb_kart_bounds[3])mb_kart_bounds[3]=y;
+    if(z<mb_kart_near)mb_kart_near=z;if(z>mb_kart_far)mb_kart_far=z;
+    mb_kart_count++;
+}
 static uint64_t mb_split_composition_frame = ~0ull;
 bool mk8_mb_split_frame(void) { return mb_split_composition_frame==renderer_present_count(); }
 static void mk8_mb_split_camera(const float *u) {
@@ -130,15 +157,22 @@ static void mk8_mb_split_before_draw(Prog *pr) {
     mk8_mb_trace_event(player?"KART_PROBE_P2":"KART_PROBE_P1",src->backend,mb_split_depth->backend,src->width,src->height);
     TexBackend *b=src->backend,*d=mb_split_depth->backend;
     if(!b->image || !d->image || b->samples!=1 || b->layers!=1 || b->levels!=1 ||
-       d->width!=b->width || d->height!=b->height)return;
+       d->width!=b->width || d->height!=b->height){mb_kart_reset();return;}
     vk_end_pass();
     VkCommandBuffer cmd=vk_cmd();
     float save_view[12],save_proj[16];int save_valid=g_fsr_vp_valid;
     memcpy(save_view,g_fsr_view,sizeof save_view);memcpy(save_proj,g_fsr_proj,sizeof save_proj);
     memcpy(g_fsr_view,mb_split_view,sizeof mb_split_view);memcpy(g_fsr_proj,mb_split_proj,sizeof mb_split_proj);
     g_fsr_vp_valid=1;
-    extern VkImageView mk8_mb_split(VkCommandBuffer,TexBackend *,TexBackend *,VkImageView,unsigned,uint64_t);
-    VkImageView result=mk8_mb_split(cmd,b,d,mb_hud_view(b),player,renderer_present_count());
+    extern VkImageView mk8_mb_split(VkCommandBuffer,TexBackend *,TexBackend *,VkImageView,unsigned,uint64_t,const float *);
+    float kart[8]={0};
+    if(mb_kart_count>=3 && mb_kart_frame==renderer_present_count()){
+        for(int i=0;i<4;i++)kart[i]=mb_kart_bounds[i];
+        kart[4]=mb_kart_near;kart[5]=mb_kart_far;kart[6]=(float)mb_kart_count;kart[7]=1.f;
+        static bool logged[2];if(!logged[player]){fprintf(stderr,"[vector-mb] geometry candidates P%u count=%u depth=%.1f..%.1f\n",player+1,mb_kart_count,mb_kart_near,mb_kart_far);logged[player]=true;}
+    }
+    mb_kart_reset();
+    VkImageView result=mk8_mb_split(cmd,b,d,mb_hud_view(b),player,renderer_present_count(),kart);
     memcpy(g_fsr_view,save_view,sizeof save_view);memcpy(g_fsr_proj,save_proj,sizeof save_proj);g_fsr_vp_valid=save_valid;
     if(result){
         float pc[8]={(float)b->width,(float)b->height};
@@ -152,6 +186,7 @@ static void mk8_mb_split_before_draw(Prog *pr) {
     mb_replace('static void draw_(CmdRec *r, bool indexed) {', split_helpers + '\nstatic void draw_(CmdRec *r, bool indexed) {')
     mb_replace('            memcpy(g_fsr_view, u, sizeof g_fsr_view);',
                '            mk8_mb_split_camera(u);\n            memcpy(g_fsr_view, u, sizeof g_fsr_view);')
+    mb_replace('    mk8_mb_geometry_trace(pr,r,indexed,k.used_streams,inst);', '    mk8_mb_geometry_trace(pr,r,indexed,k.used_streams,inst);\n    mk8_mb_kart_draw(pr);')
     mb_replace('    mk8_mb_hud_before_draw(pr);',
                '    mk8_mb_split_before_draw(pr);\n    mk8_mb_hud_before_draw(pr);')
     # Only enter the extra path when this very image has a same-frame HUD mask.

@@ -752,6 +752,7 @@ typedef struct Dlss {
     bool have_prev;
     float prev_vp[16];
     int mb_reprojection;
+    float mb_kart_geometry[8];
 } Dlss;
 
 static Dlss dlss;
@@ -1549,7 +1550,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "layout(binding=1) uniform sampler2D velocityTex;\n"
         "layout(binding=2) uniform sampler2D depthTex;\n"
         "layout(binding=3,rgba8) uniform writeonly image2D outTex;\n"
-        "layout(binding=4) uniform U { vec4 settings; vec4 tuning; } u;\n"
+        "layout(binding=4) uniform U { vec4 settings; vec4 tuning; vec4 bounds; vec4 geometry; } u;\n"
         "layout(binding=5) uniform sampler2D hudMask;\n"
         "ivec2 cell(vec2 uv,ivec2 sz) {return clamp(ivec2(uv*vec2(sz)),ivec2(0),sz-1);}\n"
         "float dep(ivec2 q,ivec2 sz) {return max(1e-5,1.0-texelFetch(depthTex,clamp(q,ivec2(0),sz-1),0).r);}\n"
@@ -1565,9 +1566,18 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " float cx=(uv.x-0.5)/(split?0.32:0.18);\n"
         " float cy=(uv.y-(split?0.64:0.70))/(split?0.40:0.25);\n"
         " float region=1.0-smoothstep(0.65,1.15,length(vec2(cx,cy)));\n"
-        " if(region<0.001)return 0.0;\n"
         " ivec2 c=cell(uv,rs);\n"
         " float z=dep(c,rs);\n"
+        " if(split && u.geometry.w>0.5){\n"
+        "   vec2 lo=u.bounds.xy-vec2(0.11,0.20),hi=u.bounds.zw+vec2(0.11,0.11);\n"
+        "   vec2 edge=min(uv-lo,hi-uv);\n"
+        "   float inside=smoothstep(0.0,0.025,min(edge.x,edge.y));\n"
+        "   float distance=1.0/max(z,1e-5);\n"
+        "   float nearLimit=max(5.0,u.geometry.x-18.0),farLimit=u.geometry.y+15.0;\n"
+        "   float match=smoothstep(nearLimit*0.7,nearLimit,distance)*(1.0-smoothstep(farLimit,farLimit+12.0,distance));\n"
+        "   return inside*match*u.tuning.x;\n"
+        " }\n"
+        " if(region<0.001)return 0.0;\n"
         " int dx=max(2,int(float(rs.x)*0.15));\n"
         " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
         " if(split){int wide=max(dx,int(float(rs.x)*0.32));float outer=max(dep(c-ivec2(wide,0),rs),dep(c+ivec2(wide,0),rs));ref=mix(ref,min(ref,outer),0.55);}\n"
@@ -1685,9 +1695,10 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         if(dlss.mb_output)dlss.mb_view=image_view_of(dlss.mb_output,mb_format,VK_IMAGE_ASPECT_COLOR_BIT);
     }
     if(!dlss.mb_view){dlss.mb_failed=true;return input_view;}
-    VkSpan span=fsr_vk_uniform(32);
+    VkSpan span=fsr_vk_uniform(64);
     float *u=(float*)span.ptr;u[0]=shutter/100.f;u[1]=pre_hud?-1.f:(!legacy && hud_mask)?1.f:0.f;u[2]=0.f;u[3]=0.f;
     u[2]=(float)live.debug;u[3]=(float)live.flip;u[4]=live.kart/100.f;u[5]=live.gain/100.f;u[6]=(float)live.direction;u[7]=0.f;
+    memcpy(u+8,dlss.mb_kart_geometry,sizeof dlss.mb_kart_geometry);
     VkDescriptorSet set=fsr_vk_alloc_set(dlss.mb_layout);
     if(!set)return input_view;
     barrier(cb,input_image,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
@@ -1700,7 +1711,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         {sampler,dlss.motion_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {sampler,dlss.depth_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {VK_NULL_HANDLE,dlss.mb_view,VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo bi={span.buf,span.off,32};
+    VkDescriptorBufferInfo bi={span.buf,span.off,64};
     VkDescriptorImageInfo hi={sampler,hud_mask?hud_mask:input_view,VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet writes[6]={};
     for(unsigned i=0;i<6;i++){
@@ -1716,14 +1727,14 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.15 depth-guided directional refinement active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.17 geometry-guided kart protection active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
 extern "C" void mk8_mb_trace_event(const char *, const void *, const void *, unsigned, unsigned);
 // Native-size blur fallback: no NGX feature or upscaling dispatch is required.
 extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBackend *depth,
-                                   VkImageView input, unsigned player, uint64_t frame) {
+                                   VkImageView input, unsigned player, uint64_t frame, const float *kart_geometry) {
     static Dlss states[2];
     static uint64_t last_frame[2]={~0ull,~0ull};
     static float last_view[2][12],last_proj[2][16];
@@ -1740,6 +1751,7 @@ extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBa
     MbLive live=mb_live_controls();
     if(s.mb_reprojection!=live.reprojection)s.have_prev=false;
     s.mb_reprojection=live.reprojection;
+    memcpy(s.mb_kart_geometry,kart_geometry,sizeof s.mb_kart_geometry);
     if(s.have_prev){
         float similarity=0.f,projection_delta=0.f;
         for(int r=0;r<3;r++)for(int k=0;k<3;k++)similarity+=last_view[player][r*4+k]*g_fsr_view[r*4+k];
