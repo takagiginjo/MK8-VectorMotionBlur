@@ -73,8 +73,9 @@ def prepare(runtime):
             raise ValueError(f'Standalone MB boundary changed: {old!r}')
         source = source.replace(old, new, 1)
     # Always reserve the storage descriptors required by the two compute passes.
-    mb_replace('bool fsr_mv_pool = getenv("MK8_FSR4") || getenv("MK8_FSR_FG") ||\n                               getenv("MK8_DLSS") || getenv("MK8_DLSS_FG");',
-               'bool fsr_mv_pool = true;')
+    source, n = re.subn(r'\bbool\s+fsr_mv_pool\s*=\s*[^;]+;', 'bool fsr_mv_pool = true;', source)
+    if n != 1:
+        raise ValueError('Standalone MB descriptor pool boundary changed')
     # Capture camera and depth independently of provider environment flags.
     source, n = re.subn(r'if \(\(getenv\("MK8_FSR4_CAPTURE"\)[^\n]*&& g_pass_depth && g_pass_depth->backend\)', 'if (g_pass_depth && g_pass_depth->backend)', source)
     if n != 1:
