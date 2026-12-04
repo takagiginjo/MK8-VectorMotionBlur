@@ -1269,7 +1269,7 @@ static bool create_mv_resources(Dlss &dlss = ::dlss) {
         "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
         "  if (p.x >= int(u.size.x) || p.y >= int(u.size.y)) return;\n"
         "  vec2 uv = (vec2(p) + 0.5) / u.size;\n"
-        "  float d = texture(depthTex, uv).r;\n"
+        "  float d = texelFetch(depthTex, p, 0).r;\n"
         "  if (d >= 0.9999) { imageStore(mvOut, p, vec4(0.0)); return; }\n"
         "  vec2 ndc=uv*2.0-1.0;\n"
         "  if(u.convention.x>0.5)ndc.y=-ndc.y;\n"
@@ -1570,8 +1570,14 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " float z=dep(c,rs);\n"
         " int dx=max(2,int(float(rs.x)*0.15));\n"
         " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
-        " if(split){int wide=max(dx,int(float(rs.x)*0.32));float outer=max(dep(c-ivec2(wide,0),rs),dep(c+ivec2(wide,0),rs));ref=min(ref,outer);}\n"
-        " float nearWeight=split?smoothstep(0.035,0.16,(z-ref)/max(z,1e-5)):smoothstep(0.12,0.30,(z-ref)/max(z,1e-5));\n"
+        " if(split){int wide=max(dx,int(float(rs.x)*0.32));float outer=max(dep(c-ivec2(wide,0),rs),dep(c+ivec2(wide,0),rs));ref=mix(ref,min(ref,outer),0.55);}\n"
+        " float nearWeight=split?smoothstep(0.055,0.20,(z-ref)/max(z,1e-5)):smoothstep(0.12,0.30,(z-ref)/max(z,1e-5));\n"
+        " if(split){\n"
+        "   float anchor=max(dep(cell(vec2(0.50,0.66),rs),rs),max(dep(cell(vec2(0.46,0.72),rs),rs),dep(cell(vec2(0.54,0.72),rs),rs)));\n"
+        "   float relative=z/max(anchor,1e-5);\n"
+        "   float foreground=smoothstep(0.22,0.52,relative);\n"
+        "   nearWeight*=mix(1.0,foreground,smoothstep(0.0003,0.002,anchor));\n"
+        " }\n"
         " return region*nearWeight*u.tuning.x;\n"
         "}\n"
         "void main(){\n"
@@ -1583,7 +1589,10 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " float z=dep(c,rs);\n"
         " vec2 raw=texelFetch(velocityTex,c,0).xy/vec2(textureSize(velocityTex,0));\n"
         " if(u.settings.w>0.5) raw.y=-raw.y;\n"
-        " if(any(isnan(raw))||any(isinf(raw))||length(raw)>0.35){imageStore(outTex,p,base);return;}\n"
+        " if(any(isnan(raw))||any(isinf(raw))){imageStore(outTex,p,base);return;}\n"
+        " float rawLength=length(raw);\n"
+        " if(rawLength>0.35 && u.settings.y>=-0.5){imageStore(outTex,p,base);return;}\n"
+        " raw*=min(1.0,0.35/max(rawLength,1e-6));\n"
         " float h=hud(uv);\n"
         " if(u.settings.z>0.5 && u.settings.z<1.5){\n"
         "   vec2 px=raw*vec2(sz);\n"
@@ -1599,7 +1608,9 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   float d=dep(k,rs);\n"
         "   vec2 n=texelFetch(velocityTex,k,0).xy/vec2(textureSize(velocityTex,0));\n"
         "   if(u.settings.w>0.5)n.y=-n.y;\n"
-        "   if(any(isnan(n))||any(isinf(n))||length(n)>0.35)continue;\n"
+        "   if(any(isnan(n))||any(isinf(n)))continue;\n"
+        "   float nl=length(n);if(nl>0.35 && u.settings.y>=-0.5)continue;\n"
+        "   n*=min(1.0,0.35/max(nl,1e-6));\n"
         "   float w=1.0-smoothstep(0.012,0.055,abs(d-z)/max(z,1e-5));\n"
         "   w*=1.0-smoothstep(0.002,0.012,length(n-raw));\n"
         "   vel+=n*w;vw+=w;\n"
@@ -1610,7 +1621,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " float kart=kartMask(uv,rs);\n"
         " vec2 px=1.0/vec2(sz);\n"
         " kart=max(kart,max(max(kartMask(uv+vec2(px.x,0),rs),kartMask(uv-vec2(px.x,0),rs)),max(kartMask(uv+vec2(0,px.y),rs),kartMask(uv-vec2(0,px.y),rs))));\n"
-        " if(u.settings.y< -0.5){vec2 d=px*3.0;kart=max(kart,max(max(kartMask(uv+vec2(d.x,0),rs),kartMask(uv-vec2(d.x,0),rs)),max(kartMask(uv+vec2(0,d.y),rs),kartMask(uv-vec2(0,d.y),rs))));}\n"
+        " if(u.settings.y< -0.5){vec2 d=px*2.0;float rim=max(max(kartMask(uv+vec2(d.x,0),rs),kartMask(uv-vec2(d.x,0),rs)),max(kartMask(uv+vec2(0,d.y),rs),kartMask(uv-vec2(0,d.y),rs)));kart=max(kart,rim*0.70);}\n"
         " protect=max(protect,kart);\n"
         " if(u.settings.z>2.5){imageStore(outTex,p,vec4(vec3(kart),1.0));return;}\n"
         " v*=1.0-protect;\n"
@@ -1627,8 +1638,16 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   vec2 q=uv+v*t;\n"
         "   if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(1))))continue;\n"
         "   ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
-        "   float w=1.0-smoothstep(0.045,0.22,abs(d-z)/max(max(z,d),1e-5));\n"
-        "   w*=1.0-smoothstep(0.035,0.12,max(d-z,0.0)/max(max(z,d),1e-5));\n"
+        "   float slope=0.0;\n"
+        "   if(u.settings.y< -0.5){\n"
+        "     vec2 offset=sign(v)*abs(v)*t*vec2(rs);\n"
+        "     float gx=0.5*(dep(c+ivec2(1,0),rs)-dep(c-ivec2(1,0),rs));\n"
+        "     float gy=0.5*(dep(c+ivec2(0,1),rs)-dep(c-ivec2(0,1),rs));\n"
+        "     slope=clamp(dot(vec2(gx,gy),offset),-z*0.20,z*0.20);\n"
+        "   }\n"
+        "   float expected=max(1e-5,z+slope);\n"
+        "   float w=1.0-smoothstep(0.045,0.22,abs(d-expected)/max(max(expected,d),1e-5));\n"
+        "   w*=1.0-smoothstep(0.035,0.12,max(d-expected,0.0)/max(max(expected,d),1e-5));\n"
         "   w*=1.0-max(hud(q),kartMask(q,rs));\n"
         "   w*=u.tuning.z<0.5?0.7+0.3*cos(6.2831853*t):1.0-0.65*f;\n"
         "   if(w>0.0){sum+=texture(colorTex,q).rgb*w;total+=w;}\n"
@@ -1697,7 +1716,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.14 directional shutter / reprojection experiment active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.15 depth-guided directional refinement active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
@@ -1719,6 +1738,7 @@ extern "C" VkImageView mk8_mb_split(VkCommandBuffer cb, TexBackend *color, TexBa
     }
     if(last_frame[player]+1!=frame)s.have_prev=false;
     MbLive live=mb_live_controls();
+    if(s.mb_reprojection!=live.reprojection)s.have_prev=false;
     s.mb_reprojection=live.reprojection;
     if(s.have_prev){
         float similarity=0.f,projection_delta=0.f;
