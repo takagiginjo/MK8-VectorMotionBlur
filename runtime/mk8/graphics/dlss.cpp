@@ -1569,13 +1569,26 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " ivec2 c=cell(uv,rs);\n"
         " float z=dep(c,rs);\n"
         " if(split && u.geometry.w>0.5){\n"
-        "   vec2 lo=u.bounds.xy-vec2(0.11,0.20),hi=u.bounds.zw+vec2(0.11,0.11);\n"
-        "   vec2 edge=min(uv-lo,hi-uv);\n"
-        "   float inside=smoothstep(0.0,0.025,min(edge.x,edge.y));\n"
+        "   vec2 lo=u.bounds.xy-vec2(0.10,0.19),hi=u.bounds.zw+vec2(0.10,0.10);\n"
+        "   vec2 center=(lo+hi)*0.5, radius=max((hi-lo)*0.5,vec2(0.04));\n"
+        "   float radial=length((uv-center)/radius);\n"
+        "   float inside=1.0-smoothstep(0.82,1.15,radial);\n"
+        "   if(inside<0.001)return 0.0;\n"
         "   float distance=1.0/max(z,1e-5);\n"
         "   float nearLimit=max(5.0,u.geometry.x-18.0),farLimit=u.geometry.y+15.0;\n"
         "   float match=smoothstep(nearLimit*0.7,nearLimit,distance)*(1.0-smoothstep(farLimit,farLimit+12.0,distance));\n"
-        "   return inside*match*u.tuning.x;\n"
+        "   if(match<0.001)return 0.0;\n"
+        "   // Estimate the same-row background plane beyond the candidate geometry.\n"
+        "   float lx=clamp(lo.x-0.035,0.0,0.98),rx=clamp(hi.x+0.035,0.02,1.0);\n"
+        "   float left=dep(cell(vec2(lx,uv.y),rs),rs),right=dep(cell(vec2(rx,uv.y),rs),rs);\n"
+        "   float plane=mix(left,right,clamp((uv.x-lx)/max(rx-lx,0.01),0.0,1.0));\n"
+        "   float contrast=(z-plane)/max(z,1e-5);\n"
+        "   float foreground=smoothstep(0.018,0.095,contrast);\n"
+        "   // Secondary lateral baseline tolerates a nearby wall on one side.\n"
+        "   int off=max(2,int(radius.x*float(rs.x)*0.9));\n"
+        "   float side=max(dep(c-ivec2(off,0),rs),dep(c+ivec2(off,0),rs));\n"
+        "   float local=smoothstep(0.045,0.16,(z-side)/max(z,1e-5));\n"
+        "   return inside*match*max(foreground,local)*u.tuning.x;\n"
         " }\n"
         " if(region<0.001)return 0.0;\n"
         " int dx=max(2,int(float(rs.x)*0.15));\n"
@@ -1727,7 +1740,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.17 geometry-guided kart protection active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.18 geometry-guided silhouette refinement active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
