@@ -1568,16 +1568,17 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " float region=1.0-smoothstep(0.65,1.15,length(vec2(cx,cy)));\n"
         " ivec2 c=cell(uv,rs);\n"
         " float z=dep(c,rs);\n"
+        " float geometryMask=0.0;\n"
         " if(split && u.geometry.w>0.5){\n"
         "   vec2 lo=u.bounds.xy-vec2(0.10,0.19),hi=u.bounds.zw+vec2(0.10,0.10);\n"
         "   vec2 center=(lo+hi)*0.5, radius=max((hi-lo)*0.5,vec2(0.04));\n"
         "   float radial=length((uv-center)/radius);\n"
         "   float inside=1.0-smoothstep(0.82,1.15,radial);\n"
-        "   if(inside<0.001)return 0.0;\n"
+        "   if(inside>=0.001){\n"
         "   float distance=1.0/max(z,1e-5);\n"
         "   float nearLimit=max(5.0,u.geometry.x-18.0),farLimit=u.geometry.y+15.0;\n"
         "   float match=smoothstep(nearLimit*0.7,nearLimit,distance)*(1.0-smoothstep(farLimit,farLimit+12.0,distance));\n"
-        "   if(match<0.001)return 0.0;\n"
+        "   if(match>=0.001){\n"
         "   // Estimate the same-row background plane beyond the candidate geometry.\n"
         "   float lx=clamp(lo.x-0.035,0.0,0.98),rx=clamp(hi.x+0.035,0.02,1.0);\n"
         "   float left=dep(cell(vec2(lx,uv.y),rs),rs),right=dep(cell(vec2(rx,uv.y),rs),rs);\n"
@@ -1595,9 +1596,11 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   float lowerContrast=smoothstep(0.012,0.065,contrast);\n"
         "   float lowerLocal=smoothstep(0.030,0.12,(z-side)/max(z,1e-5));\n"
         "   nearSurface=max(nearSurface,lower*max(lowerContrast,lowerLocal));\n"
-        "   return inside*match*nearSurface*u.tuning.x;\n"
+        "   geometryMask=inside*match*nearSurface;\n"
+        "   }\n"
+        "   }\n"
         " }\n"
-        " if(region<0.001)return 0.0;\n"
+        " if(region<0.001)return geometryMask*u.tuning.x;\n"
         " int dx=max(2,int(float(rs.x)*0.15));\n"
         " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
         " if(split){int wide=max(dx,int(float(rs.x)*0.32));float outer=max(dep(c-ivec2(wide,0),rs),dep(c+ivec2(wide,0),rs));ref=mix(ref,min(ref,outer),0.55);}\n"
@@ -1608,7 +1611,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   float foreground=smoothstep(0.22,0.52,relative);\n"
         "   nearWeight*=mix(1.0,foreground,smoothstep(0.0003,0.002,anchor));\n"
         " }\n"
-        " return region*nearWeight*u.tuning.x;\n"
+        " return max(geometryMask,region*nearWeight)*u.tuning.x;\n"
         "}\n"
         "void main(){\n"
         " ivec2 p=ivec2(gl_GlobalInvocationID.xy),sz=imageSize(outTex),rs=textureSize(depthTex,0);\n"
@@ -1756,7 +1759,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.19 depth-consistent lower silhouette refinement active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.20 geometry and depth fallback protection active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
