@@ -1483,6 +1483,7 @@ static bool ensure_feature(VkCommandBuffer cb, uint32_t rw, uint32_t rh, uint32_
 }
 
 extern "C" VkImageView mk8_mb_hud_mask(const void *color);
+extern "C" bool mk8_mb_solo_geometry(const void *color,float *out);
 extern "C" bool mk8_mb_split_frame(void);
 // Experimental Vector Motion Blur: separate output, original DLSS image untouched.
 // Live overrides in the runtime data root. Complete numeric record only; retain last valid values.
@@ -1569,8 +1570,8 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " ivec2 c=cell(uv,rs);\n"
         " float z=dep(c,rs);\n"
         " float geometryMask=0.0;\n"
-        " if(split && u.geometry.w>0.5){\n"
-        "   vec2 lo=u.bounds.xy-vec2(0.10,0.19),hi=u.bounds.zw+vec2(0.10,0.10);\n"
+        " if(u.geometry.w>0.5){\n"
+        "   vec2 lo=u.bounds.xy-vec2(split?0.10:0.055,0.19),hi=u.bounds.zw+vec2(split?0.10:0.055,0.10);\n"
         "   vec2 center=(lo+hi)*0.5, radius=max((hi-lo)*0.5,vec2(0.04));\n"
         "   float radial=length((uv-center)/radius);\n"
         "   float inside=1.0-smoothstep(0.82,1.15,radial);\n"
@@ -1656,7 +1657,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " kart=max(kart,max(max(kartMask(uv+vec2(px.x,0),rs),kartMask(uv-vec2(px.x,0),rs)),max(kartMask(uv+vec2(0,px.y),rs),kartMask(uv-vec2(0,px.y),rs))));\n"
         " if(u.settings.y< -0.5){vec2 d=px*2.0;float rim=max(max(kartMask(uv+vec2(d.x,0),rs),kartMask(uv-vec2(d.x,0),rs)),max(kartMask(uv+vec2(0,d.y),rs),kartMask(uv-vec2(0,d.y),rs)));kart=max(kart,rim*0.70);}\n"
         " // Only extend the lower silhouette into pixels of similar depth, not the road.\n"
-        " if(u.settings.y< -0.5 && u.geometry.w>0.5 && uv.y>(u.bounds.y+u.bounds.w)*0.5){\n"
+        " if(u.geometry.w>0.5 && uv.y>(u.bounds.y+u.bounds.w)*0.5){\n"
         "   for(int j=0;j<4;j++){\n"
         "     vec2 offset=j==0?vec2(3.0,0):j==1?vec2(-3.0,0):j==2?vec2(0,3.0):vec2(0,-3.0);\n"
         "     vec2 q=uv+offset*px;float nd=dep(cell(q,rs),rs);\n"
@@ -1759,7 +1760,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.20 geometry and depth fallback protection active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.21 solo and split geometry with depth fallback active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
@@ -1831,6 +1832,7 @@ extern "C" VkImageView mk8_mb_native(VkCommandBuffer cb, TexBackend *color, TexB
     dlss.last_use=fsr_vk_pending_seq();
     ScopedSampledImage sampled_depth(cb,depth->image,aspect);
     if(!run_mv(cb,depth,w,h)){dlss.have_prev=false;return VK_NULL_HANDLE;}
+    mk8_mb_solo_geometry(color,dlss.mb_kart_geometry);
     VkImageView result=vector_mb(cb,w,h,mask,color->image,input);
     mk8_mb_trace_event(result==input?"MB_NATIVE_BYPASS":"MB_NATIVE_DISPATCH",color,depth,w,h);
     static bool logged=false;
@@ -2015,6 +2017,7 @@ extern "C" VkImageView mk8_dlss_upscale(VkCommandBuffer cb, TexBackend *color, T
         if(skipped++<8) fprintf(stderr,"[vector-mb] bypass: motion=%d reset=%d real_depth=%d\n",motion,reset,real_depth);
         return dlss.output_view;
     }
+    mk8_mb_solo_geometry(color,dlss.mb_kart_geometry);
     VkImageView result = vector_mb(cb, ow, oh, mk8_mb_hud_mask(color), dlss.output, dlss.output_view);
     mk8_mb_trace_event(result == dlss.output_view ? "MB_BYPASS" : "MB_DISPATCH", color, depth, ow, oh);
     return result;

@@ -99,6 +99,17 @@ def prepare(runtime):
     split_helpers = r'''
 static NvnTexture *mb_split_color, *mb_split_depth;
 static float mb_split_view[12], mb_split_proj[16];
+static float mb_solo_geometry[8];
+static uint64_t mb_solo_frame=~0ull;
+static TexBackend *mb_solo_source;
+static bool mb_camera_solo;
+bool mk8_mb_solo_geometry(const void *color,float *out){
+    memset(out,0,8*sizeof(float));
+    if(mb_solo_frame!=renderer_present_count() || mb_mask_frame!=mb_solo_frame ||
+       color!=mb_final || mb_source!=mb_solo_source || !mb_solo_geometry[7])return false;
+    memcpy(out,mb_solo_geometry,sizeof mb_solo_geometry);
+    return true;
+}
 static uint64_t mb_split_camera_frame = ~0ull;
 static float mb_kart_bounds[4], mb_kart_near, mb_kart_far;
 static unsigned mb_kart_count;
@@ -121,19 +132,32 @@ static void mk8_mb_kart_draw(Prog *pr) {
     float z=-v[2];if(!(z>24.f && z<90.f))return;
     float x=0.5f+0.5f*mb_split_proj[0]*v[0]/z;
     float y=0.5f-0.5f*mb_split_proj[5]*v[1]/z;
-    if(!(x>0.20f && x<0.80f && y>0.30f && y<0.92f))return;
+    if(!(x>(mb_camera_solo?0.34f:0.20f) && x<(mb_camera_solo?0.66f:0.80f) && y>0.30f && y<0.92f))return;
     if(x<mb_kart_bounds[0])mb_kart_bounds[0]=x;if(y<mb_kart_bounds[1])mb_kart_bounds[1]=y;
     if(x>mb_kart_bounds[2])mb_kart_bounds[2]=x;if(y>mb_kart_bounds[3])mb_kart_bounds[3]=y;
     if(z<mb_kart_near)mb_kart_near=z;if(z>mb_kart_far)mb_kart_far=z;
     mb_kart_count++;
+    if(mb_camera_solo && mb_kart_count>=3){
+        memcpy(mb_solo_geometry,mb_kart_bounds,4*sizeof(float));
+        mb_solo_geometry[4]=mb_kart_near;mb_solo_geometry[5]=mb_kart_far;
+        mb_solo_geometry[6]=(float)mb_kart_count;mb_solo_geometry[7]=1.f;
+        mb_solo_frame=renderer_present_count();mb_solo_source=mb_split_color->backend;
+    }
 }
 static uint64_t mb_split_composition_frame = ~0ull;
 bool mk8_mb_split_frame(void) { return mb_split_composition_frame==renderer_present_count(); }
 static void mk8_mb_split_camera(const float *u) {
     if(!st.rt.depth || !st.rt.ncolor || !st.rt.color[0] || !st.ds[0])return;
     NvnTexture *t=st.rt.color[0];
-    if(t->width<320 || t->height<360 || t->width*9!=t->height*8)return;
+    if(t->width<320 || t->height<360)return;
+    bool solo=t->width*9>=t->height*15 && t->width*9<=t->height*33;
+    if(!solo && t->width*9!=t->height*8)return;
+    if(solo && (t->width<640 || st.viewport[0][0]!=0 || st.viewport[0][1]!=0))return;
     if(st.viewport[0][2]!=t->width || st.viewport[0][3]!=t->height)return;
+    if(mb_split_camera_frame!=renderer_present_count() || mb_split_color!=t || mb_split_depth!=st.rt.depth || mb_camera_solo!=solo){
+        mb_kart_reset();mb_kart_frame=renderer_present_count();
+    }
+    mb_camera_solo=solo;
     mb_split_color=t;mb_split_depth=st.rt.depth;
     memcpy(mb_split_view,u,sizeof mb_split_view);
     memcpy(mb_split_proj,u+28,sizeof mb_split_proj);
@@ -141,7 +165,7 @@ static void mk8_mb_split_camera(const float *u) {
     if(mb_trace_out)fprintf(mb_trace_out,"KART_CAMERA frame=%llu next_draw=%u color=%p depth=%p\n",(unsigned long long)mb_split_camera_frame,mb_trace_count+1,(void*)mb_split_color,(void*)mb_split_depth);
 }
 static void mk8_mb_split_before_draw(Prog *pr) {
-    if(g_cur_fs_hash!=0xdd475c2c10ddf381ull || st.rt.depth || !pr->fi ||
+    if(mb_camera_solo || g_cur_fs_hash!=0xdd475c2c10ddf381ull || st.rt.depth || !pr->fi ||
        !st.rt.ncolor || !st.rt.color[0] || mb_split_camera_frame!=renderer_present_count())return;
     NvnTexture *dst=st.rt.color[0];
     NvnTexture *src=NULL;
