@@ -1,0 +1,49 @@
+name: MK8 Online Enhanced 0.7.0
+on:
+  push:
+    branches: [enhanced-0.7.0]
+    paths: ['.github/workflows/enhanced-070.yml', 'scripts/port-enhanced-070.py']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows-ffmpeg:
+    uses: ./.github/workflows/windows-ffmpeg.yml
+  windows:
+    needs: windows-ffmpeg
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Import pinned upstream and merge enhancements
+        run: python scripts/port-enhanced-070.py
+      - name: Fetch verified runtime sources
+        run: python scripts/fetch-upstream.py
+      - run: >-
+          python -m pip --isolated install --only-binary=:all: --require-hashes
+          -r upstream/smm2recomp/recomp/tools/requirements-gen.txt -r toolchain/requirements-host.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-ffmpeg
+      - name: Prepare compiler and dependencies
+        run: |
+          python scripts/setup-native.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/setup-runtime-deps.py
+      - name: Build enhanced launcher and host
+        run: python scripts/package-launcher.py
+      - name: Verify and name portable package
+        run: |
+          python -c "from pathlib import Path; from zipfile import ZipFile; import shutil; p=Path('target/portable/MK8-online-portable.zip'); z=ZipFile(p); assert {'Launcher.exe','mk8drecomp.exe','portable.txt','recomplauncher.json'} <= set(z.namelist()); assert z.testzip() is None; shutil.copyfile(p,'MK8-Online-Enhanced-0.7.0-Windows-x64-Portable.zip')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MK8-Online-Enhanced-0.7.0-Windows-x64-Portable
+          path: MK8-Online-Enhanced-0.7.0-Windows-x64-Portable.zip
+          if-no-files-found: error
