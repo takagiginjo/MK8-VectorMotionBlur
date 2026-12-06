@@ -1,10 +1,10 @@
-"""Port v0.20 onto the exact upstream 0.7.0 tree, failing on unexpected conflicts."""
+"""Port v0.22 onto the exact upstream 0.7.0 tree, failing on unexpected conflicts."""
 import subprocess
 from pathlib import Path
 import re
 
 BASE="9c4fdf50ef58ef13fbc452c632ec4756423254d4"
-MOD="469a17f085401d0ebb82ebf8ab0f93de7fa8c4ac"
+MOD="a7b97e723c1d73cd6e3404354e229e8710259ce1"
 UP="b82642c597ae23a047ab7645f10525143fa006e0"
 def git(*args, **kw):
     return subprocess.check_output(["git",*args], **kw)
@@ -58,4 +58,4 @@ for p in expected:
 p=Path("scripts/package-launcher.py");s=p.read_text(encoding="utf-8")
 s=replace(s,"            archive.write(launcher, LAUNCHER)","            archive.write(launcher, LAUNCHER)\n            archive.write(ROOT / 'prebuilt/host/mk8drecomp.exe', 'mk8drecomp.exe')")
 p.write_text(s,encoding="utf-8",newline="\n")
-print("Merged upstream 0.7.0 with v0.20 enhancements; host and launcher packaging enabled.")
+print("Merged upstream 0.7.0 with v0.22 enhancements; host and launcher packaging enabled.")
