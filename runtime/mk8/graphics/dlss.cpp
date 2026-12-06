@@ -1565,7 +1565,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "float kartMask(vec2 uv,ivec2 rs){\n"
         " bool split=u.settings.y< -0.5;\n"
         " float cx=(uv.x-0.5)/(split?0.32:0.18);\n"
-        " float cy=(uv.y-(split?0.64:0.70))/(split?0.40:0.25);\n"
+        " float cy=(uv.y-(split?0.64:0.70))/(split?0.40:0.30);\n"
         " float region=1.0-smoothstep(0.65,1.15,length(vec2(cx,cy)));\n"
         " ivec2 c=cell(uv,rs);\n"
         " float z=dep(c,rs);\n"
@@ -1604,8 +1604,8 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " if(region<0.001)return geometryMask*u.tuning.x;\n"
         " int dx=max(2,int(float(rs.x)*0.15));\n"
         " float ref=max(dep(c-ivec2(dx,0),rs),dep(c+ivec2(dx,0),rs));\n"
-        " if(split){int wide=max(dx,int(float(rs.x)*0.32));float outer=max(dep(c-ivec2(wide,0),rs),dep(c+ivec2(wide,0),rs));ref=mix(ref,min(ref,outer),0.55);}\n"
-        " float nearWeight=split?smoothstep(0.055,0.20,(z-ref)/max(z,1e-5)):smoothstep(0.12,0.30,(z-ref)/max(z,1e-5));\n"
+        " {int wide=max(dx,int(float(rs.x)*(split?0.32:0.22)));float outer=max(dep(c-ivec2(wide,0),rs),dep(c+ivec2(wide,0),rs));ref=mix(ref,min(ref,outer),0.55);}\n"
+        " float nearWeight=smoothstep(0.055,0.20,(z-ref)/max(z,1e-5));\n"
         " if(split){\n"
         "   float anchor=max(dep(cell(vec2(0.50,0.66),rs),rs),max(dep(cell(vec2(0.46,0.72),rs),rs),dep(cell(vec2(0.54,0.72),rs),rs)));\n"
         "   float relative=z/max(anchor,1e-5);\n"
@@ -1625,7 +1625,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " if(u.settings.w>0.5) raw.y=-raw.y;\n"
         " if(any(isnan(raw))||any(isinf(raw))){imageStore(outTex,p,base);return;}\n"
         " float rawLength=length(raw);\n"
-        " if(rawLength>0.35 && u.settings.y>=-0.5){imageStore(outTex,p,base);return;}\n"
+        " // Clamp extreme camera vectors continuously in both viewport modes.\n"
         " raw*=min(1.0,0.35/max(rawLength,1e-6));\n"
         " float h=hud(uv);\n"
         " if(u.settings.z>0.5 && u.settings.z<1.5){\n"
@@ -1643,7 +1643,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   vec2 n=texelFetch(velocityTex,k,0).xy/vec2(textureSize(velocityTex,0));\n"
         "   if(u.settings.w>0.5)n.y=-n.y;\n"
         "   if(any(isnan(n))||any(isinf(n)))continue;\n"
-        "   float nl=length(n);if(nl>0.35 && u.settings.y>=-0.5)continue;\n"
+        "   float nl=length(n);\n"
         "   n*=min(1.0,0.35/max(nl,1e-6));\n"
         "   float w=1.0-smoothstep(0.012,0.055,abs(d-z)/max(z,1e-5));\n"
         "   w*=1.0-smoothstep(0.002,0.012,length(n-raw));\n"
@@ -1655,7 +1655,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         " float kart=kartMask(uv,rs);\n"
         " vec2 px=1.0/vec2(sz);\n"
         " kart=max(kart,max(max(kartMask(uv+vec2(px.x,0),rs),kartMask(uv-vec2(px.x,0),rs)),max(kartMask(uv+vec2(0,px.y),rs),kartMask(uv-vec2(0,px.y),rs))));\n"
-        " if(u.settings.y< -0.5){vec2 d=px*2.0;float rim=max(max(kartMask(uv+vec2(d.x,0),rs),kartMask(uv-vec2(d.x,0),rs)),max(kartMask(uv+vec2(0,d.y),rs),kartMask(uv-vec2(0,d.y),rs)));kart=max(kart,rim*0.70);}\n"
+        " {vec2 d=px*2.0;float rim=max(max(kartMask(uv+vec2(d.x,0),rs),kartMask(uv-vec2(d.x,0),rs)),max(kartMask(uv+vec2(0,d.y),rs),kartMask(uv-vec2(0,d.y),rs)));kart=max(kart,rim*0.70);}\n"
         " // Only extend the lower silhouette into pixels of similar depth, not the road.\n"
         " if(u.geometry.w>0.5 && uv.y>(u.bounds.y+u.bounds.w)*0.5){\n"
         "   for(int j=0;j<4;j++){\n"
@@ -1682,7 +1682,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
         "   if(any(lessThan(q,vec2(0)))||any(greaterThanEqual(q,vec2(1))))continue;\n"
         "   ivec2 k=cell(q,rs);float d=dep(k,rs);\n"
         "   float slope=0.0;\n"
-        "   if(u.settings.y< -0.5){\n"
+        "   {\n"
         "     vec2 offset=sign(v)*abs(v)*t*vec2(rs);\n"
         "     float gx=0.5*(dep(c+ivec2(1,0),rs)-dep(c-ivec2(1,0),rs));\n"
         "     float gy=0.5*(dep(c+ivec2(0,1),rs)-dep(c-ivec2(0,1),rs));\n"
@@ -1760,7 +1760,7 @@ static VkImageView vector_mb(VkCommandBuffer cb, uint32_t ow, uint32_t oh, VkIma
     barrier(cb,dlss.mb_output,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_GENERAL,
             VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     static bool logged=false;
-    if(!logged){fprintf(stderr,"[vector-mb] v0.21 solo and split geometry with depth fallback active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
+    if(!logged){fprintf(stderr,"[vector-mb] v0.22 unified velocity clamp and depth rejection active %ux%u shutter %.0f%%, 32 samples, camera only\n",ow,oh,shutter);logged=true;}
     return dlss.mb_view;
 }
 
